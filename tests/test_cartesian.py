@@ -149,6 +149,14 @@ class MarkTests(unittest.TestCase):
         cv2.line(after, (310, 190), (310, 210), (20, 20, 20), 3)
         np.testing.assert_allclose(calib.find_new_mark(before, after), [310, 200], atol=1)
 
+    def test_find_thin_faint_cross(self):
+        # A fine pen seen from far away: 1-pixel lines, only moderately darker than paper.
+        before = np.full((480, 640, 3), 220, np.uint8)
+        after = before.copy()
+        cv2.line(after, (288, 120), (312, 120), (150, 150, 150), 1)
+        cv2.line(after, (300, 108), (300, 132), (150, 150, 150), 1)
+        np.testing.assert_allclose(calib.find_new_mark(before, after), [300, 120], atol=1)
+
     def test_two_marks_rejected(self):
         before = np.full((480, 640, 3), 240, np.uint8)
         after = before.copy()

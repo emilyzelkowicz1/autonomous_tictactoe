@@ -29,26 +29,37 @@ from board_geometry import apply_homography, fit_homography
 from cartesian_arm import DEFAULTS, KortexPen, image_corners, stroke_poses
 
 
-def find_new_mark(before, after):
-    """Pixel centroid of the single new dark mark between two raw frames."""
-    if before.shape != after.shape:
-        raise UncertainMove('Camera image size changed.')
-    a = cv2.GaussianBlur(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
-    b = cv2.GaussianBlur(cv2.cvtColor(after, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
+def mark_mask(before, after):
+    """Pixels that turned darker between two raw frames (new ink)."""
+    a = cv2.GaussianBlur(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY), (3, 3), 0).astype(np.float32)
+    b = cv2.GaussianBlur(cv2.cvtColor(after, cv2.COLOR_BGR2GRAY), (3, 3), 0).astype(np.float32)
     delta = a - b
     delta -= np.median(delta)
-    mask = ((delta > 35) & (b < 160)).astype(np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    count, _, stats, centroids = cv2.connectedComponentsWithStats(mask)
-    blobs = [i for i in range(1, count) if stats[i, cv2.CC_STAT_AREA] >= 6]
+    return ((delta > 25) & (b < 200)).astype(np.uint8)
+
+
+def find_new_mark(before, after):
+    """Pixel centroid of the single new dark mark between two raw frames.
+
+    Thin pen lines may be only 1-2 pixels wide, so nothing is eroded away; nearby
+    fragments are joined before counting, and the centroid uses the raw ink pixels.
+    """
+    if before.shape != after.shape:
+        raise UncertainMove('Camera image size changed.')
+    mask = mark_mask(before, after)
+    joined = cv2.dilate(mask, np.ones((7, 7), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(joined)
+    blobs = [i for i in range(1, count) if np.count_nonzero(mask[labels == i]) >= 8]
     if len(blobs) != 1:
-        raise UncertainMove(f'Expected one new mark; found {len(blobs)}. Check the view is clear.')
-    if stats[blobs[0], cv2.CC_STAT_AREA] > .01 * mask.size:
+        raise UncertainMove(f'Expected one new mark; found {len(blobs)}. Check the view is clear '
+                            'and the pen drew a solid cross.')
+    ys, xs = np.nonzero(mask & (labels == blobs[0]))
+    if len(xs) > .01 * mask.size:
         raise UncertainMove('New mark is far too large; something else entered the view.')
-    return centroids[blobs[0]]
+    return np.array([xs.mean(), ys.mean()])
 
 
-def cross(x, y, arm=0.005):
+def cross(x, y, arm=0.012):
     return [[(x - arm, y), (x + arm, y)], [(x, y - arm), (x, y + arm)]]
 
 
@@ -137,7 +148,13 @@ def run(args, cal, camera, pen_factory, targets):
         with pen_factory() as pen:
             for pose, speed in stroke_poses(cross(x, y), cal):
                 pen.move(pose, speed)
-        pixel = find_new_mark(before, capture(camera))
+        after = capture(camera)
+        try:
+            pixel = find_new_mark(before, after)
+        except UncertainMove as error:
+            for name, image in (('before', before), ('after', after), ('mask', mark_mask(before, after) * 255)):
+                cv2.imwrite(f'calib-debug-{i}-{name}.png', image)
+            raise UncertainMove(f'{error} Saved calib-debug-{i}-before/after/mask.png to inspect.') from error
         print(f'  cross {i}/9 found at pixel ({pixel[0]:.1f}, {pixel[1]:.1f})')
         pixels.append(pixel)
     pixels = np.array(pixels)
@@ -167,10 +184,15 @@ def main():
     parser.add_argument('--max-error-mm', type=float, default=3.0)
     parser.add_argument('--reuse', action='store_true', help='keep the recorded touch (and manual park) pose')
     parser.add_argument('--check', action='store_true', help='print the plan and exit without moving')
+    parser.add_argument('--press', type=float, default=0.003,
+                        help='how far below the recorded touch height the pen is pushed, in metres')
+    parser.add_argument('--pen-test', action='store_true',
+                        help='draw one 4 cm line at the board centre to check pen pressure, then stop')
     args = parser.parse_args()
 
     saved = json.loads(Path(args.output).read_text()) if args.reuse else {}
     cal = dict(DEFAULTS)
+    cal['press'] = args.press
     if 'touch' in saved:
         cal['touch'] = saved['touch']
     else:
@@ -198,6 +220,16 @@ def main():
         print(f'  PROBLEM: {problem}')
     if problems:
         return 1
+    if args.pen_test:
+        if input('The arm will draw one line at the board centre. Workspace clear? Type YES: ').strip() != 'YES':
+            return 1
+        cx, cy = centre
+        with KortexPen(args) as pen:
+            for pose, speed in stroke_poses([[(cx, cy - 0.02), (cx, cy + 0.02)]], cal):
+                pen.move(pose, speed)
+        print(f'Drew a 4 cm line with press {args.press * 1000:.1f} mm. A solid, even line means the pressure '
+              'is right. Dots or a faint line: increase --press by 0.001. Erase it before calibrating.')
+        return 0
     if args.check:
         return 0
     print('\nThe paper must cover the crosses: a square of '
