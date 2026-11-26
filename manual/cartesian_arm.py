@@ -30,6 +30,18 @@ HINTS = {"SESSION_NOT_IN_CONTROL":
          "disconnect any joystick/gamepad, then retry."}
 
 
+def abort_reason(notification):
+    """The arm's stated reason for aborting an action, if it gives one."""
+    try:
+        from kortex_api.autogen.messages import Errors_pb2
+        code = notification.abort_details
+        if code:
+            return Errors_pb2.SubErrorCodes.Name(code)
+    except Exception:
+        pass
+    return "no reason given (unreachable pose, joint limit, or protection zone)"
+
+
 def kortex_error(error):
     """Readable Kortex error code and sub-code, when the exception carries them."""
     try:
@@ -127,6 +139,7 @@ class KortexPen:
             def notify(n):
                 if n.action_event in (Base_pb2.ACTION_END, Base_pb2.ACTION_ABORT):
                     self.event = n.action_event
+                    self.abort_reason = abort_reason(n)
                     self.done.set()
             self.handle = self.base.OnNotificationActionTopic(notify, Base_pb2.NotificationOptions())
         except BaseException:
@@ -162,8 +175,7 @@ class KortexPen:
             if not self.done.wait(self.args.timeout):
                 raise RuntimeError(f"Move to {describe(pose)} timed out")
             if self.event != self.pb.ACTION_END:
-                raise RuntimeError(f"Move to {describe(pose)} aborted by the arm "
-                                   "(unreachable pose, joint limit, or protection zone)")
+                raise RuntimeError(f"Move to {describe(pose)} aborted by the arm: {self.abort_reason}")
         except BaseException:
             try:
                 self.base.Stop()

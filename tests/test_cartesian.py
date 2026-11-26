@@ -107,6 +107,40 @@ class PlannerTests(unittest.TestCase):
         self.assertTrue(any(np.allclose(p, [0.5 + 0.025 * 0.6, 0.025 * 0.6]) for p in drawn))  # X in 22
 
 
+class LayoutTests(unittest.TestCase):
+    touch = [0.45, 0.0, 0.02, 180, 0, 90]
+
+    def test_good_touch_point_is_unchanged(self):
+        centre, area, board, notes = calib.plan_layout(self.touch, .22, .15, .25, .85)
+        np.testing.assert_allclose(centre, [.45, 0])
+        self.assertEqual((area, board, notes), (.22, .15, []))
+
+    def test_close_touch_point_slides_out_and_fits(self):
+        centre, area, board, notes = calib.plan_layout([0.3, 0.0, .02, 180, 0, 90], .22, .15, .25, .85)
+        self.assertGreater(centre[0], 0.3)
+        self.assertTrue(all(.25 <= np.hypot(*p) <= .85 for p in calib.pattern(centre, area)))
+        self.assertEqual(board, .15)
+        self.assertTrue(notes)
+
+    def test_hopeless_touch_point_says_where_to_put_paper(self):
+        with self.assertRaisesRegex(RuntimeError, '0.45 m'):
+            calib.plan_layout([0.16, 0.0, .02, 180, 0, 90], .22, .15, .25, .85)
+
+    def test_auto_park_is_beside_board_at_same_reach_and_passes_preflight(self):
+        centre = np.array([.45, 0])
+        park = calib.auto_park(centre, self.touch)
+        self.assertAlmostEqual(np.hypot(*park[:2]), .45)
+        self.assertGreater(park[1], .2)  # left of the board, clear of the paper
+        self.assertAlmostEqual(park[2], .22)
+        cal = {**cart.DEFAULTS, 'park': park}
+        self.assertEqual(calib.preflight(cal, calib.pattern(centre, .22)), [])
+
+    def test_preflight_lists_every_problem(self):
+        cal = {**cart.DEFAULTS, 'park': [0.13, -0.07, .12, 0, 180, 90]}
+        problems = calib.preflight(cal, calib.pattern(np.array([.3, 0]), .22))
+        self.assertEqual(len(problems), 4)  # park plus three crosses on the near row
+
+
 class MarkTests(unittest.TestCase):
     def test_find_new_cross(self):
         before = np.full((480, 640, 3), 240, np.uint8)

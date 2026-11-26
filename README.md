@@ -123,12 +123,12 @@ With the marker in the gripper (run `getMarker` first) and a blank sheet on the 
 python3 manual/robot_camera_calibration.py --ip 192.168.1.10
 ```
 
-1. Jog the marker tip until it just touches the paper where the board centre should be, then press Enter.
-2. Jog the arm to a parking pose fully out of the camera view, then press Enter.
-3. Type `YES`. The arm draws nine small crosses over a 22 cm square, parking between each so the camera can find each cross.
+1. Put the paper about 45 cm straight out from the robot base. Jog the marker tip until it just touches the paper where the board centre should be, then press Enter.
+2. The script fits the board and calibration pattern inside the arm's safe reach (0.25-0.85 m from the base axis), sliding or shrinking them if needed, picks a park pose beside the board, and prints the plan with any problems. `--check` stops here without moving.
+3. Release control in the Kinova web app and unplug any joystick, then type `YES`. The arm draws nine small crosses, parking between each so the camera can find each cross.
 4. A pixel-to-robot mapping is fitted; calibration fails if its error exceeds 3 mm. The result is saved to `robot-camera.json`.
 
-Erase the crosses before playing. If only the camera moved, rerun with `--reuse` to keep the touch and park poses. Options: `--board-size` (default 0.15 m), `--board-yaw` (degrees), `--area`, `--max-error-mm`.
+Erase the crosses before playing. After any failure, rerun with `--reuse` to keep the touch pose. Options: `--park-side left|right`, `--manual-park`, `--board-size` (max, default 0.15 m), `--area` (max, default 0.22 m), `--board-yaw`, `--max-error-mm`.
 
 ### Play
 
