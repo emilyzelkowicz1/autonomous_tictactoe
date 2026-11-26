@@ -15,6 +15,7 @@ recorded touch and park poses and only redo the camera part.
 """
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -66,15 +67,32 @@ def capture(camera, tries=3):
     raise UncertainMove('Camera did not give a stable image.')
 
 
+def check_reach(cal, targets):
+    """Refuse poses near the base axis, where straight-line moves hit singularities."""
+    lo, hi = cal['min_reach'], cal['max_reach']
+    park = math.hypot(*cal['park'][:2])
+    if park < lo:
+        raise RuntimeError(f'Park pose is {park:.2f} m from the base axis; Cartesian moves need at least {lo} m. '
+                           'Record a park pose farther out (to the side of the board, out of camera view, '
+                           'about 15-25 cm above the table), using --repark.')
+    for x, y in targets:
+        if not lo <= math.hypot(x, y) <= hi:
+            raise RuntimeError(f'Cross at ({x:.3f}, {y:.3f}) m is outside the {lo}-{hi} m reach band. '
+                               'Move the board centre farther from the base or use a smaller --area.')
+
+
 def run(args, cal, camera, pen_factory):
     cx, cy = cal['touch'][:2]
     half = args.area / 2
     targets = np.array([(cx + dx, cy + dy) for dx in (half, 0, -half) for dy in (half, 0, -half)])
+    check_reach(cal, targets)
     pixels = []
     for i, (x, y) in enumerate(targets, 1):
+        print(f'  cross {i}/9: moving to park pose')
         with pen_factory() as pen:
             pen.move(cal['park'], cal['travel_speed'])
         before = capture(camera)
+        print(f'  cross {i}/9: drawing at robot ({x:.3f}, {y:.3f}) m')
         with pen_factory() as pen:
             for pose, speed in stroke_poses(cross(x, y), cal):
                 pen.move(pose, speed)
@@ -104,20 +122,30 @@ def main():
     parser.add_argument('--board-yaw', type=float, default=0.0, help='board rotation in degrees')
     parser.add_argument('--max-error-mm', type=float, default=3.0)
     parser.add_argument('--reuse', action='store_true', help='keep touch and park poses from --output')
+    parser.add_argument('--repark', action='store_true', help='keep the touch pose from --output, record a new park pose')
     args = parser.parse_args()
     if args.board_size >= args.area:
         parser.error('--board-size must be smaller than --area so the board stays inside the calibrated region')
 
-    if args.reuse:
+    if args.reuse or args.repark:
         old = json.loads(Path(args.output).read_text())
-        cal = {**DEFAULTS, **{k: old[k] for k in ('touch', 'park') }}
+        cal = {**DEFAULTS, **{k: old[k] for k in ('touch', 'park')}}
+        if args.repark:
+            cal['park'] = read_pose(args, 'Jog the arm to a new park pose: out of camera view, '
+                                          'at least 25 cm from the base axis. Press Enter.')
+            Path(args.output).write_text(json.dumps({'touch': cal['touch'], 'park': cal['park']}, indent=2) + '\n')
     else:
         print(__doc__)
         cal = dict(DEFAULTS)
         cal['touch'] = read_pose(args, 'Step 1: marker tip touching the paper at the board centre? Press Enter.')
         cal['park'] = read_pose(args, 'Step 2: arm parked fully out of the camera view? Press Enter.')
+        # Save the poses now so a failed run can be retried with --reuse.
+        Path(args.output).write_text(json.dumps({'touch': cal['touch'], 'park': cal['park']}, indent=2) + '\n')
+        print(f'  saved touch and park poses to {args.output}')
     cal['board'] = {'centre': cal['touch'][:2], 'size': args.board_size, 'yaw': args.board_yaw}
 
+    print('Before continuing: release control in the Kinova web app (or close its tab) and '
+          'disconnect any joystick. Only this script may control the arm.')
     if input('The arm will draw nine crosses. Workspace clear and E-stop ready? Type YES: ').strip() != 'YES':
         print('Cancelled; the robot was not moved.')
         return 1

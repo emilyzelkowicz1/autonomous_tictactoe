@@ -14,7 +14,7 @@ from board_geometry import CELLS, BoardLayout, apply_homography, convex_hull, in
 
 TOOL_MOVEMENTS = ("getMarker", "markerDown", "eraserUp", "eraseBoard", "eraserDown")
 DEFAULTS = {"press": 0.002, "travel_height": 0.04, "travel_speed": 0.10,
-            "draw_speed": 0.03, "max_reach": 0.85, "x_size": 0.6}
+            "draw_speed": 0.03, "min_reach": 0.25, "max_reach": 0.85, "x_size": 0.6}
 
 
 ORIENTATION_SPEED = 30.0  # deg/s
@@ -25,13 +25,19 @@ def describe(pose):
     return f"x={x:.3f} y={y:.3f} z={z:.3f} m, theta=({tx:.1f}, {ty:.1f}, {tz:.1f}) deg"
 
 
+HINTS = {"SESSION_NOT_IN_CONTROL":
+         "\nAnother session controls the arm. In the Kinova web app, release control (or close the tab), "
+         "disconnect any joystick/gamepad, then retry."}
+
+
 def kortex_error(error):
     """Readable Kortex error code and sub-code, when the exception carries them."""
     try:
         from kortex_api.autogen.messages import Errors_pb2
         code = Errors_pb2.ErrorCodes.Name(error.get_error_code())
         sub = Errors_pb2.SubErrorCodes.Name(error.get_error_sub_code())
-        return f"{code} / {sub} ({error})"
+        hint = HINTS.get(sub, "")
+        return f"{code} / {sub} ({str(error).strip()}){hint}"
     except Exception:
         return str(error) or type(error).__name__
 
@@ -93,8 +99,9 @@ class DrawingPlanner:
             # The camera mapping is only trusted inside the area the arm tapped.
             if not inside_convex((x, y), self.hull, 1e-6):
                 raise ValueError(f"{name} leaves the calibrated area at ({x:.3f}, {y:.3f}) m")
-            if math.hypot(x, y) > self.cal["max_reach"]:
-                raise ValueError(f"{name} is beyond the reach limit at ({x:.3f}, {y:.3f}) m")
+            if not self.cal["min_reach"] <= math.hypot(x, y) <= self.cal["max_reach"]:
+                raise ValueError(f"{name} is outside the {self.cal['min_reach']}-{self.cal['max_reach']} m "
+                                 f"reach band at ({x:.3f}, {y:.3f}) m")
         return stroke_poses(strokes, self.cal)
 
 
