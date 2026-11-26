@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
 
 try:
@@ -142,7 +144,7 @@ class LayoutTests(unittest.TestCase):
     def test_close_touch_point_slides_out_and_fits(self):
         centre, area, board, notes = calib.plan_layout([0.3, 0.0, .02, 180, 0, 90], .22, .15, .25, .85)
         self.assertGreater(centre[0], 0.3)
-        self.assertTrue(all(.25 <= np.hypot(*p) <= .85 for p in calib.pattern(centre, area)))
+        self.assertTrue(all(.25 <= np.hypot(*p) <= .85 for p in calib.reach_points(centre, area)))
         self.assertEqual(board, .15)
         self.assertTrue(notes)
 
@@ -157,48 +159,108 @@ class LayoutTests(unittest.TestCase):
         self.assertGreater(park[1], .2)  # left of the board, clear of the paper
         self.assertAlmostEqual(park[2], .22)
         cal = {**cart.DEFAULTS, 'park': park}
-        self.assertEqual(calib.preflight(cal, calib.pattern(centre, .22)), [])
+        self.assertEqual(calib.preflight(cal, calib.reach_points(centre, .22)), [])
 
     def test_preflight_lists_every_problem(self):
         cal = {**cart.DEFAULTS, 'park': [0.13, -0.07, .12, 0, 180, 90]}
-        problems = calib.preflight(cal, calib.pattern(np.array([.3, 0]), .22))
-        self.assertEqual(len(problems), 4)  # park plus three crosses on the near row
+        problems = calib.preflight(cal, calib.reach_points(np.array([.3, 0]), .22))
+        self.assertTrue(problems[0].startswith('park'))
+        self.assertEqual(len(problems), 6)  # park plus the five line ends nearest the base
 
 
-class MarkTests(unittest.TestCase):
-    def test_find_new_cross(self):
-        before = np.full((480, 640, 3), 240, np.uint8)
+class LineTests(unittest.TestCase):
+    def blank(self):
+        return np.full((480, 640, 3), 230, np.uint8)
+
+    def test_fit_slanted_line(self):
+        before, after = self.blank(), self.blank()
+        cv2.line(after, (100, 100), (500, 180), (40, 40, 40), 2)
+        x0, y0, dx, dy = calib.fit_new_line(before, after)
+        self.assertAlmostEqual(dy / dx, 80 / 400, places=2)
+        self.assertAlmostEqual(y0 + (300 - x0) * dy / dx, 140, delta=1)
+
+    def test_dashed_faint_line_crossing_old_ink(self):
+        before = self.blank()
+        cv2.line(before, (300, 50), (300, 430), (40, 40, 40), 2)  # an earlier line
         after = before.copy()
-        cv2.line(after, (300, 200), (320, 200), (20, 20, 20), 3)
-        cv2.line(after, (310, 190), (310, 210), (20, 20, 20), 3)
-        np.testing.assert_allclose(calib.find_new_mark(before, after), [310, 200], atol=1)
+        for x in range(100, 520, 24):  # dashes, only moderately darker than the paper
+            cv2.line(after, (x, 240), (x + 12, 240), (150, 150, 150), 1)
+        a = calib.fit_new_line(before, after)
+        b = np.array([300, 0, 0, 1.0])
+        np.testing.assert_allclose(calib.intersect(a, b), [300, 240], atol=1)
 
-    def test_find_thin_faint_cross(self):
-        # A fine pen seen from far away: 1-pixel lines, only moderately darker than paper.
-        before = np.full((480, 640, 3), 220, np.uint8)
-        after = before.copy()
-        cv2.line(after, (288, 120), (312, 120), (150, 150, 150), 1)
-        cv2.line(after, (300, 108), (300, 132), (150, 150, 150), 1)
-        np.testing.assert_allclose(calib.find_new_mark(before, after), [300, 120], atol=1)
-
-    def test_dashed_cross_with_speck_is_one_mark(self):
-        # A lightly drawn cross broken into dashes, plus a small speck of noise elsewhere.
-        before = np.full((480, 640, 3), 230, np.uint8)
-        after = before.copy()
-        for x0 in (285, 299, 313):
-            cv2.line(after, (x0, 200), (x0 + 4, 200), (40, 40, 40), 2)
-        for y0 in (185, 199, 213):
-            cv2.line(after, (300, y0), (300, y0 + 4), (40, 40, 40), 2)
-        cv2.circle(after, (550, 60), 2, (40, 40, 40), -1)
-        np.testing.assert_allclose(calib.find_new_mark(before, after), [300, 200], atol=2)
-
-    def test_two_marks_rejected(self):
-        before = np.full((480, 640, 3), 240, np.uint8)
-        after = before.copy()
-        cv2.circle(after, (100, 100), 6, (0, 0, 0), -1)
-        cv2.circle(after, (400, 300), 6, (0, 0, 0), -1)
+    def test_blob_is_not_a_line(self):
+        before, after = self.blank(), self.blank()
+        cv2.circle(after, (320, 240), 30, (40, 40, 40), -1)
         with self.assertRaises(calib.UncertainMove):
-            calib.find_new_mark(before, after)
+            calib.fit_new_line(before, after)
+
+    def test_nothing_drawn(self):
+        with self.assertRaises(calib.UncertainMove):
+            calib.fit_new_line(self.blank(), self.blank())
+
+
+class World:
+    """Fake arm and camera: whatever the pen draws appears in the camera image via TRUE_H."""
+
+    def __init__(self, cal, skip_line=None):
+        self.canvas = np.full((480, 640, 3), 235, np.uint8)
+        self.paper = cal['touch'][2]
+        self.inverse = np.linalg.inv(TRUE_H)
+        self.last = None
+        self.strokes = 0
+        self.skip_line = skip_line
+
+    def pen(self):
+        world = self
+
+        class P:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                pass
+
+            def move(self, pose, speed):
+                world.move(pose)
+        return P()
+
+    def move(self, pose):
+        if self.last is not None and self.last[2] < self.paper and pose[2] < self.paper:
+            self.strokes += 1
+            if self.strokes != self.skip_line:
+                a, b = (np.round(p * 16).astype(int) for p in geo.apply_homography(self.inverse, [self.last[:2], pose[:2]]))
+                cv2.line(self.canvas, tuple(a), tuple(b), (40, 40, 40), 2, cv2.LINE_AA, 4)
+        self.last = pose
+
+    def capture(self, warp=True):
+        return self.canvas.copy()
+
+
+class SimulatedCalibrationTests(unittest.TestCase):
+    def setup(self, skip_line=None):
+        # The simulated camera sees roughly x 0.46-0.70 m, y -0.16-0.16 m.
+        cal = {**cart.DEFAULTS, 'touch': [0.58, 0.0, 0.02, 180, 0, 90], 'park': [0.5, 0.3, 0.22, 180, 0, 90]}
+        return cal, World(cal, skip_line)
+
+    def calibrate(self, cal, world):
+        with tempfile.TemporaryDirectory() as tmp:
+            calib.run(SimpleNamespace(max_error_mm=3), cal, world, world.pen, np.array([0.58, 0.0]), 0.12, tmp)
+
+    def test_grid_calibration_recovers_camera_mapping(self):
+        cal, world = self.setup()
+        self.calibrate(cal, world)
+        self.assertEqual(world.strokes, 6)
+        self.assertEqual(len(cal['reach_area']), 9)
+        self.assertLess(cal['rms_error_mm'], 1)
+        probe = [[0.56, 0.03], [0.61, -0.04]]
+        pixels = geo.apply_homography(np.linalg.inv(TRUE_H), probe)
+        np.testing.assert_allclose(geo.apply_homography(cal['image_to_robot'], pixels), probe, atol=1e-3)
+
+    def test_one_missing_line_still_calibrates(self):
+        cal, world = self.setup(skip_line=2)
+        self.calibrate(cal, world)
+        self.assertEqual(len(cal['reach_area']), 6)
 
 
 if __name__ == '__main__':

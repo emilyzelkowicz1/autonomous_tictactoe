@@ -125,12 +125,12 @@ python3 manual/robot_camera_calibration.py --ip 192.168.1.10
 
 1. Put the paper about 45 cm straight out from the robot base. Jog the marker tip until it just touches the paper where the board centre should be, then press Enter.
 2. The script fits the board and calibration pattern inside the arm's safe reach (0.25-0.85 m from the base axis), sliding or shrinking them if needed, picks a park pose beside the board, and prints the plan with any problems. `--check` stops here without moving.
-3. Release control in the Kinova web app and unplug any joystick, then type `YES`. The arm draws nine small crosses, parking between each so the camera can find each cross.
+3. Release control in the Kinova web app and unplug any joystick, then type `YES`. The arm draws three vertical and three horizontal lines, one at a time, parking between each so the camera can fit a straight line through each new line. The nine points where they cross give the pixel-to-robot mapping; it still works if one line is missed.
 4. A pixel-to-robot mapping is fitted; calibration fails if its error exceeds 3 mm. The result is saved to `robot-camera.json`.
 
-After the crosses, a camera window opens: click the four outer corners of your physical board (top-left, top-right, bottom-right, bottom-left as seen on screen) and press Enter. The grid, X marks and O detection then all use that board, at any size or angle, and the script prints its side lengths as measured through the camera so you can check them with a ruler. If only the board moved, rerun with `--board-only` to re-click it without drawing crosses.
+After the lines, a camera window opens: click the four outer corners of your physical board (top-left, top-right, bottom-right, bottom-left as seen on screen) and press Enter. The grid, X marks and O detection then all use that board, at any size or angle, and the script prints its side lengths as measured through the camera so you can check them with a ruler. If only the board moved, rerun with `--board-only` to re-click it without drawing the lines again.
 
-Erase the crosses before playing. After any failure, rerun with `--reuse` to keep the touch pose. Options: `--board-size` (approximate side of your board, default 0.15 m; the crosses fill 80% of it), `--area`, `--no-click`, `--board-only`, `--park-side left|right`, `--manual-park`, `--press`, `--pen-test`, `--max-error-mm`.
+Erase the calibration lines before playing. After any failure, rerun with `--reuse` to keep the touch pose. Options: `--board-size` (approximate side of your board, default 0.15 m; the outer calibration lines are 80% of it apart), `--area`, `--no-click`, `--board-only`, `--park-side left|right`, `--manual-park`, `--press`, `--pen-test`, `--max-error-mm`.
 
 ### Play
 
@@ -139,4 +139,4 @@ python3 manual/tic_tac_toe.py --cartesian --camera --ip 192.168.1.10
 python3 manual/tic_tac_toe.py --cartesian --simulate      # prints the computed moves
 ```
 
-The robot draws the grid centred on the touch point, then each X in the computed centre of its square, and parks after every drawing. With `--camera`, the board corners in the image are derived from the calibration, so `board_camera.py --calibrate` is not needed. Before the first round, every grid and X move is checked to lie inside the calibrated crosses and within reach. With yaw 0, row 1 is the side farthest from the robot base and column 1 is on the left as seen from the base.
+The robot draws the grid centred on the touch point, then each X in the computed centre of its square, and parks after every drawing. With `--camera`, the board corners in the image are derived from the calibration, so `board_camera.py --calibrate` is not needed. Before the first round, every grid and X move is checked to lie within 5 cm of the calibrated grid and within reach. With yaw 0, row 1 is the side farthest from the robot base and column 1 is on the left as seen from the base.

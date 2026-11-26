@@ -1,16 +1,18 @@
-"""Map camera pixels to robot XY by having the arm draw small crosses the camera finds.
+"""Map camera pixels to robot XY by having the arm draw a 3 + 3 line grid.
 
 Steps:
 1. Put the paper about 45 cm straight out from the robot base. Jog the marker
    tip (Kinova web app or joystick) until it just touches the paper where the
    board centre should be, then press Enter. This sets the drawing height and
    pen orientation.
-2. The script fits the board and calibration pattern inside the arm's safe
-   reach, picks a park pose beside the board, prints the plan and checks it.
-3. Release control in the web app, type YES. The arm draws nine crosses; the
-   camera photographs the paper before and after each one to find it.
-4. A homography from pixels to robot XY is fitted, checked and saved to
-   robot-camera.json.
+2. The script fits the grid inside the arm's safe reach, picks a park pose
+   beside the board, prints the plan and checks it.
+3. Release control in the web app, type YES. The arm draws three vertical and
+   three horizontal lines, one at a time. The camera photographs the paper
+   before and after each line and fits a straight line through the new ink.
+4. The nine points where the lines cross give a pixel-to-robot mapping, which
+   is checked and saved to robot-camera.json.
+5. Click the four outer corners of your board in the camera window.
 
 --check prints the plan without moving. --reuse keeps the recorded touch pose.
 Recalibrate if the camera, table or paper height moves.
@@ -28,6 +30,8 @@ from board_camera import BoardCamera, UncertainMove, pick_corners, validate_cali
 from board_geometry import apply_homography, fit_homography
 from cartesian_arm import CELLS, DEFAULTS, DrawingPlanner, KortexPen, image_corners, stroke_poses
 
+OVERHANG = 0.015  # lines run this far past the outer crossings, in metres
+
 
 def mark_mask(before, after):
     """Pixels that turned darker between two raw frames (new ink)."""
@@ -38,37 +42,58 @@ def mark_mask(before, after):
     return ((delta > 25) & (b < 200)).astype(np.uint8)
 
 
-def find_new_mark(before, after):
-    """Pixel centroid of the single new dark mark between two raw frames.
+def fit_new_line(before, after):
+    """Straight image line (x0, y0, dx, dy) through the one new pen line between two frames.
 
-    Thin pen lines may be only 1-2 pixels wide, so nothing is eroded away; nearby
-    fragments are joined before counting, and the centroid uses the raw ink pixels.
+    A lightly drawn or dashed line is fine: all of its ink is used for the fit, and
+    gaps where it crosses earlier lines do not matter.
     """
     if before.shape != after.shape:
         raise UncertainMove('Camera image size changed.')
+    width = after.shape[1]
     mask = mark_mask(before, after)
-    # Join dashes of a lightly drawn cross: gap scales with image width (16 px at 640).
-    k = max(7, int(round(after.shape[1] * .025)) | 1)
-    joined = cv2.dilate(mask, np.ones((k, k), np.uint8))
-    count, labels, _, _ = cv2.connectedComponentsWithStats(joined)
+    k = max(7, int(round(width * .025)) | 1)  # join dashes up to ~16 px apart at 640 px
+    count, labels, _, _ = cv2.connectedComponentsWithStats(cv2.dilate(mask, np.ones((k, k), np.uint8)))
     ink = {i: int(np.count_nonzero(mask[labels == i])) for i in range(1, count)}
     blobs = sorted((i for i in ink if ink[i] >= 8), key=ink.get, reverse=True)
     if not blobs:
-        raise UncertainMove('Expected one new mark; found 0. Check the pen drew a solid cross '
-                            'and the camera can see it.')
-    total = sum(ink[i] for i in blobs)
-    # Accept the main mark when stray specks (noise, small shadows) are minor beside it.
-    if len(blobs) > 1 and ink[blobs[0]] < .6 * total:
-        raise UncertainMove(f'Expected one new mark; found {len(blobs)} of similar size. '
-                            'Check for shadows, movement, or a broken-up cross.')
+        raise UncertainMove('No new line found. Check the pen drew a solid line and the camera can see it.')
+    if ink[blobs[0]] < .6 * sum(ink[i] for i in blobs):
+        raise UncertainMove(f'Found {len(blobs)} separate changes of similar size; check for shadows or movement.')
     ys, xs = np.nonzero(mask & (labels == blobs[0]))
-    if len(xs) > .01 * mask.size:
-        raise UncertainMove('New mark is far too large; something else entered the view.')
-    return np.array([xs.mean(), ys.mean()])
+    if len(xs) < 30:
+        raise UncertainMove('New line is too faint or short to measure; increase --press or move the camera closer.')
+    pts = np.c_[xs, ys].astype(np.float32)
+    dx, dy, x0, y0 = cv2.fitLine(pts, cv2.DIST_HUBER, 0, .01, .01).ravel()
+    along = (pts[:, 0] - x0) * dx + (pts[:, 1] - y0) * dy
+    across = (pts[:, 0] - x0) * dy - (pts[:, 1] - y0) * dx
+    if along.max() - along.min() < .05 * width:
+        raise UncertainMove('New mark is too short to be a calibration line.')
+    if np.sqrt(np.mean(across ** 2)) > max(3.0, .006 * width):
+        raise UncertainMove('New ink is not a straight line; something else changed in the view.')
+    return np.array([x0, y0, dx, dy], float)
 
 
-def cross(x, y, arm=0.012):
-    return [[(x - arm, y), (x + arm, y)], [(x, y - arm), (x, y + arm)]]
+def intersect(a, b):
+    """Crossing point of two image lines given as (x0, y0, dx, dy)."""
+    m = np.array([[a[2], -b[2]], [a[3], -b[3]]])
+    if abs(np.linalg.det(m)) < 1e-3:
+        raise UncertainMove('Two calibration lines look parallel in the image.')
+    s, _ = np.linalg.solve(m, b[:2] - a[:2])
+    return a[:2] + s * a[2:]
+
+
+def grid_lines(centre, area):
+    """The six calibration strokes in robot XY: three at constant x, then three at constant y.
+
+    Line i of the first set crosses line j of the second at (cx + offsets[i], cy + offsets[j]).
+    """
+    cx, cy = centre
+    h, e = area / 2, area / 2 + OVERHANG
+    offsets = (h, 0.0, -h)
+    first = [[(cx + d, cy + e), (cx + d, cy - e)] for d in offsets]
+    second = [[(cx + e, cy + d), (cx - e, cy + d)] for d in offsets]
+    return first, second, offsets
 
 
 def read_pose(args, prompt):
@@ -88,13 +113,14 @@ def capture(camera, tries=3):
     raise UncertainMove('Camera did not give a stable image.')
 
 
-def pattern(centre, area):
-    half = area / 2
-    return np.array([(centre[0] + dx, centre[1] + dy) for dx in (half, 0, -half) for dy in (half, 0, -half)])
+def reach_points(centre, area):
+    """Every point the calibration pen touches: the ends of all six lines."""
+    first, second, _ = grid_lines(centre, area)
+    return np.array([p for line in first + second for p in line])
 
 
 def plan_layout(touch, area, board_size, lo, hi, min_area=0.08, max_shift=0.10, suggest=0.45):
-    """Fit the cross pattern inside the reach band. Keep the full size and slide it
+    """Fit the calibration grid inside the reach band. Keep the full size and slide it
     straight away from (or toward) the base first; shrink only if sliding is not
     enough. Returns centre, area, board size and notes describing any change."""
     touch_xy = np.array(touch[:2], float)
@@ -102,7 +128,7 @@ def plan_layout(touch, area, board_size, lo, hi, min_area=0.08, max_shift=0.10, 
     out = touch_xy / r if r > 1e-6 else np.array([1.0, 0.0])
 
     def fits(c, a):
-        return all(lo <= math.hypot(x, y) <= hi for x, y in pattern(c, a))
+        return all(lo <= math.hypot(x, y) <= hi for x, y in reach_points(c, a))
 
     a = area
     while a >= min_area - 1e-9:
@@ -114,9 +140,8 @@ def plan_layout(touch, area, board_size, lo, hi, min_area=0.08, max_shift=0.10, 
                     if step:
                         notes.append(f'board centre moved {step} cm {"away from" if sign > 0 else "toward"} the base')
                     if a < area:
-                        notes.append(f'calibration pattern reduced from {area * 100:.0f} to {a * 100:.0f} cm')
-                    board = board_size
-                    return centre, a, board, notes
+                        notes.append(f'calibration grid reduced from {area * 100:.0f} to {a * 100:.0f} cm')
+                    return centre, a, board_size, notes
         a = round(a - 0.01, 3)
     raise RuntimeError(
         f'The touch point is {r:.2f} m from the base axis; no board fits there. Put the paper centre '
@@ -132,49 +157,56 @@ def auto_park(centre, touch, side=1, lateral=0.30, lift=0.20):
     return [r * math.cos(angle), r * math.sin(angle), touch[2] + lift, *touch[3:]]
 
 
-def preflight(cal, targets):
+def preflight(cal, points):
     """Every problem at once, before the arm moves."""
     lo, hi = cal['min_reach'], cal['max_reach']
     problems = []
-    for name, (x, y) in [('park', cal['park'][:2])] + [(f'cross {i}', p) for i, p in enumerate(targets, 1)]:
+    for name, (x, y) in [('park', cal['park'][:2])] + [(f'line end {i}', p) for i, p in enumerate(points, 1)]:
         r = math.hypot(x, y)
         if not lo <= r <= hi:
             problems.append(f'{name} at ({x:.3f}, {y:.3f}) m is {r:.2f} m from the base (allowed {lo}-{hi} m)')
     return problems
 
 
-def run(args, cal, camera, pen_factory, targets):
-    pixels, found = [], []
-    for i, (x, y) in enumerate(targets, 1):
-        print(f'  cross {i}/9: moving to park pose')
+def run(args, cal, camera, pen_factory, centre, area, debug_dir='.'):
+    """Draw the six lines, fit each in the image, and map the nine crossings."""
+    first, second, offsets = grid_lines(centre, area)
+    fitted = {}
+    for n, (key, stroke) in enumerate([(('a', i), s) for i, s in enumerate(first)] +
+                                      [(('b', j), s) for j, s in enumerate(second)], 1):
+        print(f'  line {n}/6: moving to park pose')
         with pen_factory() as pen:
             pen.move(cal['park'], cal['travel_speed'])
         before = capture(camera)
-        print(f'  cross {i}/9: drawing at robot ({x:.3f}, {y:.3f}) m')
+        print(f'  line {n}/6: drawing')
         with pen_factory() as pen:
-            for pose, speed in stroke_poses(cross(x, y), cal):
+            for pose, speed in stroke_poses([stroke], cal):
                 pen.move(pose, speed)  # the plan ends at the park pose
         after = capture(camera)
         try:
-            pixel = find_new_mark(before, after)
+            fitted[key] = fit_new_line(before, after)
         except UncertainMove as error:
             for name, image in (('before', before), ('after', after), ('mask', mark_mask(before, after) * 255)):
-                cv2.imwrite(f'calib-debug-{i}-{name}.png', image)
-            print(f'  cross {i}/9 SKIPPED: {error} (see calib-debug-{i}-*.png)')
+                cv2.imwrite(str(Path(debug_dir) / f'calib-debug-line{n}-{name}.png'), image)
+            print(f'  line {n}/6 SKIPPED: {error} (see calib-debug-line{n}-*.png)')
             continue
-        print(f'  cross {i}/9 found at pixel ({pixel[0]:.1f}, {pixel[1]:.1f})')
-        pixels.append(pixel)
-        found.append((x, y))
-    if len(found) < 6:
-        raise RuntimeError(f'Only {len(found)} of 9 crosses were found; at least 6 are needed. '
-                           'Check the calib-debug-*.png images.')
-    pixels, targets = np.array(pixels), np.array(found)
-    h = fit_homography(pixels, targets)
-    rms = float(np.sqrt(np.mean(np.sum((apply_homography(h, pixels) - targets) ** 2, axis=1)))) * 1000
-    print(f'Pixel-to-robot RMS error: {rms:.2f} mm')
+        print(f'  line {n}/6 found')
+    pixels, robot = [], []
+    for i in range(3):
+        for j in range(3):
+            if ('a', i) in fitted and ('b', j) in fitted:
+                pixels.append(intersect(fitted[('a', i)], fitted[('b', j)]))
+                robot.append((centre[0] + offsets[i], centre[1] + offsets[j]))
+    if len(pixels) < 6:
+        raise RuntimeError(f'Only {len(pixels)} of 9 crossings could be measured; at least 6 are needed. '
+                           'Check the calib-debug-line*.png images.')
+    pixels, robot = np.array(pixels), np.array(robot)
+    h = fit_homography(pixels, robot)
+    rms = float(np.sqrt(np.mean(np.sum((apply_homography(h, pixels) - robot) ** 2, axis=1)))) * 1000
+    print(f'Pixel-to-robot RMS error over {len(pixels)} crossings: {rms:.2f} mm')
     if rms > args.max_error_mm:
         raise RuntimeError(f'Error above {args.max_error_mm} mm; check focus, lighting and that the paper did not move.')
-    cal.update(image_to_robot=h.tolist(), reach_area=targets.tolist(), rms_error_mm=rms)
+    cal.update(image_to_robot=h.tolist(), reach_area=robot.tolist(), rms_error_mm=rms)
     return cal
 
 
@@ -196,13 +228,13 @@ def click_board(cal, camera):
 
 
 def check_board(cal):
-    """Every grid and X move must be reachable and near the calibrated crosses."""
+    """Every grid and X move must be reachable and near the calibrated area."""
     planner = DrawingPlanner(cal)
     for name in ('drawBoard', *(f'drawx{c}' for c in CELLS)):
         try:
             planner.plan(name)
         except ValueError as error:
-            raise RuntimeError(f'{error}. Use a smaller board, or calibrate with crosses spread wider '
+            raise RuntimeError(f'{error}. Use a smaller board, or calibrate with a wider grid '
                                '(--board-size closer to the real board).') from error
 
 
@@ -234,8 +266,8 @@ def main():
     parser.add_argument('--camera-index', type=int, default=0)
     parser.add_argument('--output', default='robot-camera.json')
     parser.add_argument('--board-size', type=float, default=0.15,
-                        help='approximate side of your physical board in metres; crosses fit inside it')
-    parser.add_argument('--area', type=float, help='calibration pattern side (default: 80%% of --board-size)')
+                        help='approximate side of your physical board in metres; the grid fits inside it')
+    parser.add_argument('--area', type=float, help='spacing between the outer grid lines (default: 80%% of --board-size)')
     parser.add_argument('--no-click', action='store_true',
                         help='skip clicking the board corners; use a --board-size square at the touch point')
     parser.add_argument('--board-only', action='store_true',
@@ -274,15 +306,15 @@ def main():
         cal['park'] = auto_park(centre, cal['touch'], 1 if args.park_side == 'left' else -1)
     Path(args.output).write_text(json.dumps({'touch': cal['touch'], 'park': cal['park']}, indent=2) + '\n')
     cal['board'] = {'centre': centre.tolist(), 'size': board, 'yaw': args.board_yaw}
-    targets = pattern(centre, area)
 
     print('\nPlan:')
     print(f'  board centre  x={centre[0]:.3f} y={centre[1]:.3f} m ({math.hypot(*centre):.2f} m from base)')
-    print(f'  board         {board * 100:.0f} cm square; calibration crosses over {area * 100:.0f} cm')
+    print(f'  calibration   3 + 3 lines, outer lines {area * 100:.0f} cm apart, '
+          f'each {(area + 2 * OVERHANG) * 100:.0f} cm long')
     print(f'  park          x={cal["park"][0]:.3f} y={cal["park"][1]:.3f} z={cal["park"][2]:.3f} m')
     for note in notes:
         print(f'  note: {note}')
-    problems = preflight(cal, targets)
+    problems = preflight(cal, reach_points(centre, area))
     for problem in problems:
         print(f'  PROBLEM: {problem}')
     if problems:
@@ -299,17 +331,16 @@ def main():
         return 0
     if args.check:
         return 0
-    print(f'\nThe crosses go inside a {area * 100:.0f} cm square around the board centre; '
-          'afterwards you will click the board corners in a camera window.')
     print('Release control in the Kinova web app (or close its tab) and disconnect any joystick.')
-    if input('The arm will draw nine crosses. Workspace clear and E-stop ready? Type YES: ').strip() != 'YES':
+    if input('The arm will draw three vertical and three horizontal lines. '
+             'Workspace clear and E-stop ready? Type YES: ').strip() != 'YES':
         print('Cancelled; the robot was not moved.')
         return 1
     camera = BoardCamera(args.camera_index)
     try:
         frame = camera.frame()
         cal['resolution'] = [frame.shape[1], frame.shape[0]]
-        run(args, cal, camera, lambda: KortexPen(args), targets)
+        run(args, cal, camera, lambda: KortexPen(args), centre, area)
         if not args.no_click:
             click_board(cal, camera)
         check_board(cal)
@@ -319,12 +350,12 @@ def main():
             raise RuntimeError('The board would not be fully visible to the camera; move the camera or paper.')
     except (UncertainMove, RuntimeError) as error:
         print(f'Calibration failed: {error}', file=sys.stderr)
-        print(f'Retry without re-jogging: add --reuse.', file=sys.stderr)
+        print('Retry without re-jogging: add --reuse.', file=sys.stderr)
         return 1
     finally:
         camera.close()
     Path(args.output).write_text(json.dumps(cal, indent=2) + '\n')
-    print(f'Saved {args.output}. Erase the crosses (or use a fresh sheet at the same height) before playing.')
+    print(f'Saved {args.output}. Erase the calibration lines (or use a fresh sheet at the same height) before playing.')
     return 0
 
 
