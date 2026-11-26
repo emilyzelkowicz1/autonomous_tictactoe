@@ -47,12 +47,20 @@ def find_new_mark(before, after):
     if before.shape != after.shape:
         raise UncertainMove('Camera image size changed.')
     mask = mark_mask(before, after)
-    joined = cv2.dilate(mask, np.ones((7, 7), np.uint8))
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(joined)
-    blobs = [i for i in range(1, count) if np.count_nonzero(mask[labels == i]) >= 8]
-    if len(blobs) != 1:
-        raise UncertainMove(f'Expected one new mark; found {len(blobs)}. Check the view is clear '
-                            'and the pen drew a solid cross.')
+    # Join dashes of a lightly drawn cross: gap scales with image width (16 px at 640).
+    k = max(7, int(round(after.shape[1] * .025)) | 1)
+    joined = cv2.dilate(mask, np.ones((k, k), np.uint8))
+    count, labels, _, _ = cv2.connectedComponentsWithStats(joined)
+    ink = {i: int(np.count_nonzero(mask[labels == i])) for i in range(1, count)}
+    blobs = sorted((i for i in ink if ink[i] >= 8), key=ink.get, reverse=True)
+    if not blobs:
+        raise UncertainMove('Expected one new mark; found 0. Check the pen drew a solid cross '
+                            'and the camera can see it.')
+    total = sum(ink[i] for i in blobs)
+    # Accept the main mark when stray specks (noise, small shadows) are minor beside it.
+    if len(blobs) > 1 and ink[blobs[0]] < .6 * total:
+        raise UncertainMove(f'Expected one new mark; found {len(blobs)} of similar size. '
+                            'Check for shadows, movement, or a broken-up cross.')
     ys, xs = np.nonzero(mask & (labels == blobs[0]))
     if len(xs) > .01 * mask.size:
         raise UncertainMove('New mark is far too large; something else entered the view.')
@@ -138,7 +146,7 @@ def preflight(cal, targets):
 
 
 def run(args, cal, camera, pen_factory, targets):
-    pixels = []
+    pixels, found = [], []
     for i, (x, y) in enumerate(targets, 1):
         print(f'  cross {i}/9: moving to park pose')
         with pen_factory() as pen:
@@ -147,17 +155,22 @@ def run(args, cal, camera, pen_factory, targets):
         print(f'  cross {i}/9: drawing at robot ({x:.3f}, {y:.3f}) m')
         with pen_factory() as pen:
             for pose, speed in stroke_poses(cross(x, y), cal):
-                pen.move(pose, speed)
+                pen.move(pose, speed)  # the plan ends at the park pose
         after = capture(camera)
         try:
             pixel = find_new_mark(before, after)
         except UncertainMove as error:
             for name, image in (('before', before), ('after', after), ('mask', mark_mask(before, after) * 255)):
                 cv2.imwrite(f'calib-debug-{i}-{name}.png', image)
-            raise UncertainMove(f'{error} Saved calib-debug-{i}-before/after/mask.png to inspect.') from error
+            print(f'  cross {i}/9 SKIPPED: {error} (see calib-debug-{i}-*.png)')
+            continue
         print(f'  cross {i}/9 found at pixel ({pixel[0]:.1f}, {pixel[1]:.1f})')
         pixels.append(pixel)
-    pixels = np.array(pixels)
+        found.append((x, y))
+    if len(found) < 6:
+        raise RuntimeError(f'Only {len(found)} of 9 crosses were found; at least 6 are needed. '
+                           'Check the calib-debug-*.png images.')
+    pixels, targets = np.array(pixels), np.array(found)
     h = fit_homography(pixels, targets)
     rms = float(np.sqrt(np.mean(np.sum((apply_homography(h, pixels) - targets) ** 2, axis=1)))) * 1000
     print(f'Pixel-to-robot RMS error: {rms:.2f} mm')

@@ -157,6 +157,17 @@ class MarkTests(unittest.TestCase):
         cv2.line(after, (300, 108), (300, 132), (150, 150, 150), 1)
         np.testing.assert_allclose(calib.find_new_mark(before, after), [300, 120], atol=1)
 
+    def test_dashed_cross_with_speck_is_one_mark(self):
+        # A lightly drawn cross broken into dashes, plus a small speck of noise elsewhere.
+        before = np.full((480, 640, 3), 230, np.uint8)
+        after = before.copy()
+        for x0 in (285, 299, 313):
+            cv2.line(after, (x0, 200), (x0 + 4, 200), (40, 40, 40), 2)
+        for y0 in (185, 199, 213):
+            cv2.line(after, (300, y0), (300, y0 + 4), (40, 40, 40), 2)
+        cv2.circle(after, (550, 60), 2, (40, 40, 40), -1)
+        np.testing.assert_allclose(calib.find_new_mark(before, after), [300, 200], atol=2)
+
     def test_two_marks_rejected(self):
         before = np.full((480, 640, 3), 240, np.uint8)
         after = before.copy()
