@@ -128,7 +128,9 @@ python3 manual/robot_camera_calibration.py --ip 192.168.1.10
 3. Release control in the Kinova web app and unplug any joystick, then type `YES`. The arm draws nine small crosses, parking between each so the camera can find each cross.
 4. A pixel-to-robot mapping is fitted; calibration fails if its error exceeds 3 mm. The result is saved to `robot-camera.json`.
 
-Erase the crosses before playing. After any failure, rerun with `--reuse` to keep the touch pose. Options: `--park-side left|right`, `--manual-park`, `--board-size` (max, default 0.15 m), `--area` (max, default 0.22 m), `--board-yaw`, `--max-error-mm`.
+After the crosses, a camera window opens: click the four outer corners of your physical board (top-left, top-right, bottom-right, bottom-left as seen on screen) and press Enter. The grid, X marks and O detection then all use that board, at any size or angle, and the script prints its side lengths as measured through the camera so you can check them with a ruler. If only the board moved, rerun with `--board-only` to re-click it without drawing crosses.
+
+Erase the crosses before playing. After any failure, rerun with `--reuse` to keep the touch pose. Options: `--board-size` (approximate side of your board, default 0.15 m; the crosses fill 80% of it), `--area`, `--no-click`, `--board-only`, `--park-side left|right`, `--manual-park`, `--press`, `--pen-test`, `--max-error-mm`.
 
 ### Play
 

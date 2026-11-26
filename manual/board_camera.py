@@ -178,10 +178,10 @@ class BoardCamera:
             write('Detection rejected. The reference stays unchanged; clear the view and retry.')
 
 
-def calibrate(camera, path):
-    frame = camera.frame()
+def pick_corners(frame, title='Click: top-left, top-right, bottom-right, bottom-left. Enter=save R=reset Esc=cancel'):
+    """Let the operator click four corners on a frame. Returns them, or None if cancelled."""
     points = []
-    title = 'Click: top-left, top-right, bottom-right, bottom-left. Enter=save R=reset Esc=cancel'
+
     def click(event, x, y, flags, param):
         if event == cv2.EVENT_LBUTTONDOWN and len(points) < 4:
             points.append([x, y])
@@ -193,20 +193,29 @@ def calibrate(camera, path):
             for i, point in enumerate(points):
                 cv2.circle(display, tuple(point), 6, (0, 0, 255), -1)
                 cv2.putText(display, str(i + 1), tuple(point), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+            if len(points) == 4:
+                cv2.polylines(display, [np.int32(points)], True, (0, 200, 0), 2)
             cv2.imshow(title, display)
             key = cv2.waitKey(30) & 0xff
             if key == 27:
-                return
+                return None
             if key in (ord('r'), ord('R')):
                 points.clear()
             if key in (10, 13) and len(points) == 4:
-                data = {'corners': points, 'resolution': [frame.shape[1], frame.shape[0]]}
-                validate_calibration(data)
-                Path(path).write_text(json.dumps(data, indent=2) + '\n')
-                print(f'Saved calibration to {path}')
-                return
+                return points
     finally:
         cv2.destroyAllWindows()
+
+
+def calibrate(camera, path):
+    frame = camera.frame()
+    points = pick_corners(frame)
+    if points is None:
+        return
+    data = {'corners': points, 'resolution': [frame.shape[1], frame.shape[0]]}
+    validate_calibration(data)
+    Path(path).write_text(json.dumps(data, indent=2) + '\n')
+    print(f'Saved calibration to {path}')
 
 
 def list_cameras(limit=6):

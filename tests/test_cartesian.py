@@ -107,6 +107,30 @@ class PlannerTests(unittest.TestCase):
         self.assertTrue(any(np.allclose(p, [0.5 + 0.025 * 0.6, 0.025 * 0.6]) for p in drawn))  # X in 22
 
 
+class ClickedBoardTests(unittest.TestCase):
+    def clicked(self, size):
+        cal = calibration()
+        robot = geo.square_corners((0.5, 0.0), size, 10)  # a real board, slightly rotated
+        cal['board'] = {'corners': robot.tolist(),
+                        'image_corners': geo.apply_homography(np.linalg.inv(TRUE_H), robot).tolist()}
+        return cal, robot
+
+    def test_grid_follows_clicked_corners(self):
+        cal, robot = self.clicked(0.18)
+        planner = cart.DrawingPlanner(cal)
+        lines = planner.layout.grid_strokes()
+        np.testing.assert_allclose(lines[0][0], robot[0] + (robot[1] - robot[0]) / 3, atol=1e-9)
+        np.testing.assert_allclose(cart.image_corners(cal), cal['board']['image_corners'])
+        np.testing.assert_allclose(planner.layout.cell_centre('22'), [0.5, 0.0], atol=1e-9)
+
+    def test_board_a_little_beyond_crosses_is_allowed_far_beyond_is_not(self):
+        cal, _ = self.clicked(0.26)  # crosses span 0.22 m; corners poke ~3 cm past them
+        cart.DrawingPlanner(cal).plan('drawBoard')
+        cal, _ = self.clicked(0.40)
+        with self.assertRaises(ValueError):
+            cart.DrawingPlanner(cal).plan('drawBoard')
+
+
 class LayoutTests(unittest.TestCase):
     touch = [0.45, 0.0, 0.02, 180, 0, 90]
 

@@ -14,7 +14,7 @@ from board_geometry import CELLS, BoardLayout, apply_homography, convex_hull, in
 
 TOOL_MOVEMENTS = ("getMarker", "markerDown", "eraserUp", "eraseBoard", "eraserDown")
 DEFAULTS = {"press": 0.002, "travel_height": 0.04, "travel_speed": 0.10,
-            "draw_speed": 0.03, "min_reach": 0.25, "max_reach": 0.85, "x_size": 0.6}
+            "draw_speed": 0.03, "trust_margin": 0.05, "min_reach": 0.25, "max_reach": 0.85, "x_size": 0.6}
 
 
 ORIENTATION_SPEED = 30.0  # deg/s
@@ -67,12 +67,17 @@ def load_calibration(path):
 
 
 def board_corners(cal):
+    """Board corners in robot XY: clicked on the real board if available, else a square."""
     board = cal["board"]
+    if "corners" in board:
+        return np.asarray(board["corners"], float)
     return square_corners(board["centre"], board["size"], board.get("yaw", 0.0))
 
 
 def image_corners(cal):
-    """Board corners in camera pixels, for BoardCamera, derived from robot geometry."""
+    """Board corners in camera pixels, for BoardCamera."""
+    if "image_corners" in cal["board"]:
+        return np.asarray(cal["board"]["image_corners"], float)
     return apply_homography(np.linalg.inv(cal["image_to_robot"]), board_corners(cal))
 
 
@@ -109,7 +114,8 @@ class DrawingPlanner:
         strokes = self.strokes(name)
         for x, y in (p for s in strokes for p in s):
             # The camera mapping is only trusted inside the area the arm tapped.
-            if not inside_convex((x, y), self.hull, 1e-6):
+            # Allow a few cm beyond the crosses; the mapping extrapolates well that far.
+            if not inside_convex((x, y), self.hull, self.cal["trust_margin"]):
                 raise ValueError(f"{name} leaves the calibrated area at ({x:.3f}, {y:.3f}) m")
             if not self.cal["min_reach"] <= math.hypot(x, y) <= self.cal["max_reach"]:
                 raise ValueError(f"{name} is outside the {self.cal['min_reach']}-{self.cal['max_reach']} m "

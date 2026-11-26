@@ -24,9 +24,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from board_camera import BoardCamera, UncertainMove
+from board_camera import BoardCamera, UncertainMove, pick_corners, validate_calibration
 from board_geometry import apply_homography, fit_homography
-from cartesian_arm import DEFAULTS, KortexPen, image_corners, stroke_poses
+from cartesian_arm import CELLS, DEFAULTS, DrawingPlanner, KortexPen, image_corners, stroke_poses
 
 
 def mark_mask(before, after):
@@ -93,7 +93,7 @@ def pattern(centre, area):
     return np.array([(centre[0] + dx, centre[1] + dy) for dx in (half, 0, -half) for dy in (half, 0, -half)])
 
 
-def plan_layout(touch, area, board_size, lo, hi, min_area=0.14, max_shift=0.10, suggest=0.45):
+def plan_layout(touch, area, board_size, lo, hi, min_area=0.08, max_shift=0.10, suggest=0.45):
     """Fit the cross pattern inside the reach band. Keep the full size and slide it
     straight away from (or toward) the base first; shrink only if sliding is not
     enough. Returns centre, area, board size and notes describing any change."""
@@ -115,9 +115,7 @@ def plan_layout(touch, area, board_size, lo, hi, min_area=0.14, max_shift=0.10, 
                         notes.append(f'board centre moved {step} cm {"away from" if sign > 0 else "toward"} the base')
                     if a < area:
                         notes.append(f'calibration pattern reduced from {area * 100:.0f} to {a * 100:.0f} cm')
-                    board = min(board_size, round(a - 0.04, 3))
-                    if board < board_size:
-                        notes.append(f'board reduced from {board_size * 100:.0f} to {board * 100:.0f} cm')
+                    board = board_size
                     return centre, a, board, notes
         a = round(a - 0.01, 3)
     raise RuntimeError(
@@ -180,6 +178,53 @@ def run(args, cal, camera, pen_factory, targets):
     return cal
 
 
+def click_board(cal, camera):
+    """Operator clicks the real board's corners; they become the board in robot XY."""
+    print('\nClick the four OUTER corners of the board in the camera window: top-left, top-right, '
+          'bottom-right, bottom-left as seen on screen. Enter saves, R resets, Esc skips.')
+    frame = camera.capture(warp=False)
+    points = pick_corners(frame)
+    if points is None:
+        print('  skipped; using a square board at the touch point.')
+        return
+    validate_calibration({'corners': points, 'resolution': cal['resolution']})
+    robot = apply_homography(cal['image_to_robot'], points)
+    cal['board'] = {'corners': robot.tolist(), 'image_corners': points}
+    sides = [np.linalg.norm(robot[i] - robot[(i + 1) % 4]) * 100 for i in range(4)]
+    print('  board sides measured through the camera: ' + ', '.join(f'{s:.1f}' for s in sides) + ' cm '
+          '(compare with a ruler; a big difference means the calibration is off)')
+
+
+def check_board(cal):
+    """Every grid and X move must be reachable and near the calibrated crosses."""
+    planner = DrawingPlanner(cal)
+    for name in ('drawBoard', *(f'drawx{c}' for c in CELLS)):
+        try:
+            planner.plan(name)
+        except ValueError as error:
+            raise RuntimeError(f'{error}. Use a smaller board, or calibrate with crosses spread wider '
+                               '(--board-size closer to the real board).') from error
+
+
+def board_only(args):
+    cal = json.loads(Path(args.output).read_text())
+    if 'image_to_robot' not in cal:
+        raise SystemExit(f'{args.output} has no finished calibration; run without --board-only first.')
+    cal = {**DEFAULTS, **cal}
+    camera = BoardCamera(args.camera_index)
+    try:
+        click_board(cal, camera)
+        check_board(cal)
+    except (UncertainMove, RuntimeError) as error:
+        print(f'Board not saved: {error}', file=sys.stderr)
+        return 1
+    finally:
+        camera.close()
+    Path(args.output).write_text(json.dumps(cal, indent=2) + '\n')
+    print(f'Saved board to {args.output}.')
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--ip', default='192.168.1.10')
@@ -188,8 +233,13 @@ def main():
     parser.add_argument('--timeout', type=float, default=60)
     parser.add_argument('--camera-index', type=int, default=0)
     parser.add_argument('--output', default='robot-camera.json')
-    parser.add_argument('--area', type=float, default=0.22, help='largest calibration pattern side in metres')
-    parser.add_argument('--board-size', type=float, default=0.15, help='largest board side in metres')
+    parser.add_argument('--board-size', type=float, default=0.15,
+                        help='approximate side of your physical board in metres; crosses fit inside it')
+    parser.add_argument('--area', type=float, help='calibration pattern side (default: 80%% of --board-size)')
+    parser.add_argument('--no-click', action='store_true',
+                        help='skip clicking the board corners; use a --board-size square at the touch point')
+    parser.add_argument('--board-only', action='store_true',
+                        help='keep the existing calibration and only re-click the board corners')
     parser.add_argument('--board-yaw', type=float, default=0.0, help='board rotation in degrees')
     parser.add_argument('--park-side', choices=('left', 'right'), default='left',
                         help='side of the board the arm parks on, looking out from the base')
@@ -202,6 +252,10 @@ def main():
     parser.add_argument('--pen-test', action='store_true',
                         help='draw one 4 cm line at the board centre to check pen pressure, then stop')
     args = parser.parse_args()
+    if args.area is None:
+        args.area = round(.8 * args.board_size, 3)
+    if args.board_only:
+        return board_only(args)
 
     saved = json.loads(Path(args.output).read_text()) if args.reuse else {}
     cal = dict(DEFAULTS)
@@ -245,8 +299,8 @@ def main():
         return 0
     if args.check:
         return 0
-    print('\nThe paper must cover the crosses: a square of '
-          f'{area * 100:.0f} cm around the board centre above.')
+    print(f'\nThe crosses go inside a {area * 100:.0f} cm square around the board centre; '
+          'afterwards you will click the board corners in a camera window.')
     print('Release control in the Kinova web app (or close its tab) and disconnect any joystick.')
     if input('The arm will draw nine crosses. Workspace clear and E-stop ready? Type YES: ').strip() != 'YES':
         print('Cancelled; the robot was not moved.')
@@ -256,6 +310,9 @@ def main():
         frame = camera.frame()
         cal['resolution'] = [frame.shape[1], frame.shape[0]]
         run(args, cal, camera, lambda: KortexPen(args), targets)
+        if not args.no_click:
+            click_board(cal, camera)
+        check_board(cal)
         corners = image_corners(cal)
         w, h = cal['resolution']
         if np.any(corners < 0) or np.any(corners[:, 0] >= w) or np.any(corners[:, 1] >= h):

@@ -83,13 +83,14 @@ def convex_hull(points):
     return np.array(half(pts) + half(reversed(pts)))
 
 
-def inside_convex(point, hull, tolerance=1e-9):
+def inside_convex(point, hull, margin=1e-9):
+    """True if point is inside the hull or within `margin` (same units) outside it."""
     n = len(hull)
     if n < 3:
         return False
     for i in range(n):
         a, b = hull[i], hull[(i + 1) % n]
-        if _cross(a, b, point) < -tolerance:
+        if _cross(a, b, point) / math.hypot(b[0] - a[0], b[1] - a[1]) < -margin:
             return False
     return True
 
