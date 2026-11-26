@@ -31,7 +31,7 @@ def kortex_error(error):
         from kortex_api.autogen.messages import Errors_pb2
         code = Errors_pb2.ErrorCodes.Name(error.get_error_code())
         sub = Errors_pb2.SubErrorCodes.Name(error.get_error_sub_code())
-        return f"{code} / {sub}"
+        return f"{code} / {sub} ({error})"
     except Exception:
         return str(error) or type(error).__name__
 
@@ -198,3 +198,54 @@ class CartesianArm:
         with self.pen_factory() as pen:
             for pose, speed in plan:
                 pen.move(pose, speed)
+
+
+def check_moves(args):
+    """Diagnose rejected moves: small reach_pose tests from the arm's current pose."""
+    with KortexPen(args) as pen:
+        here = pen.pose()
+        print(f"Current pose: {describe(here)}")
+        up = here[:2] + [here[2] + 0.01] + here[3:]
+        tests = [("stay put, no speed limit", here, None),
+                 ("stay put, with speed limit", here, 0.03),
+                 ("1 cm up, with speed limit", up, 0.03),
+                 ("back down, with speed limit", here, 0.03)]
+        for label, pose, speed in tests:
+            action = pen.pb.Action()
+            action.name = "tic tac toe check"
+            t = action.reach_pose.target_pose
+            t.x, t.y, t.z, t.theta_x, t.theta_y, t.theta_z = pose
+            if speed is not None:
+                action.reach_pose.constraint.speed.translation = speed
+                action.reach_pose.constraint.speed.orientation = ORIENTATION_SPEED
+            pen.done.clear()
+            pen.event = None
+            try:
+                pen.base.ExecuteAction(action)
+            except Exception as error:
+                print(f"FAIL  {label}: {kortex_error(error)}")
+                return 1
+            if not pen.done.wait(args.timeout):
+                pen.base.Stop()
+                print(f"FAIL  {label}: timed out")
+                return 1
+            ok = pen.event == pen.pb.ACTION_END
+            print(f"{'OK   ' if ok else 'FAIL '} {label}{'' if ok else ': aborted by the arm'}")
+            if not ok:
+                return 1
+    print("All checks passed: Cartesian moves are accepted.")
+    return 0
+
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+    parser = argparse.ArgumentParser(description="Check that the arm accepts Cartesian moves (moves at most 1 cm up).")
+    parser.add_argument("--ip", default="192.168.1.10")
+    parser.add_argument("-u", "--username", default="admin")
+    parser.add_argument("-p", "--password", default="admin")
+    parser.add_argument("--timeout", type=float, default=30)
+    cli = parser.parse_args()
+    if input("The arm will move 1 cm up and back. Workspace clear, E-stop ready? Type YES: ").strip() != "YES":
+        sys.exit(1)
+    sys.exit(check_moves(cli))
