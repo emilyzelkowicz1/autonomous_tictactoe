@@ -94,13 +94,16 @@ def validate_calibration(data):
 
 
 class BoardCamera:
-    def __init__(self, index=0, calibration=None):
+    def __init__(self, index=0, calibration=None, data=None):
+        """`data` ({'corners', 'resolution'}) overrides the calibration file."""
         self.cap = cv2.VideoCapture(index)
         if not self.cap.isOpened():
             self.cap.release()
             raise RuntimeError(f'Cannot open camera {index}. Check USB connection and camera permissions.')
         try:
-            self.data = json.loads(Path(calibration).read_text()) if calibration else None
+            if data is None and calibration:
+                data = json.loads(Path(calibration).read_text())
+            self.data = data
             if self.data:
                 self.points = validate_calibration(self.data)
         except BaseException:
@@ -118,7 +121,10 @@ class BoardCamera:
                 raise RuntimeError('Camera capture failed. No robot move will be selected.')
         return frame
 
-    def capture(self):
+    def capture(self, warp=True):
+        """Stable median of a frame burst; warped to the board unless warp=False."""
+        if warp and not self.data:
+            raise RuntimeError('Board corners are not calibrated.')
         # Keep consuming frames during warmup so stale USB buffers are drained.
         start = time.monotonic()
         burst = deque(maxlen=7)
@@ -128,12 +134,14 @@ class BoardCamera:
             if not ok:
                 raise RuntimeError('Camera capture failed. No robot move will be selected.')
             height, width = frame.shape[:2]
-            if [width, height] != self.data['resolution']:
+            if self.data and [width, height] != list(self.data['resolution']):
                 raise RuntimeError('Camera resolution changed. Recalibrate before playing.')
             if time.monotonic() - start < 1:
                 continue
-            matrix = cv2.getPerspectiveTransform(self.points, np.float32([[0, 0], [599, 0], [599, 599], [0, 599]]))
-            burst.append(cv2.warpPerspective(frame, matrix, (SIZE, SIZE)))
+            if warp:
+                matrix = cv2.getPerspectiveTransform(self.points, np.float32([[0, 0], [599, 0], [599, 599], [0, 599]]))
+                frame = cv2.warpPerspective(frame, matrix, (SIZE, SIZE))
+            burst.append(frame)
             if len(burst) == 7:
                 try:
                     return combine_stable_frames(list(burst))

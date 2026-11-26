@@ -23,8 +23,9 @@ class SimulatedArm:
 class KinovaArm:
     """Open a fresh session per movement so human turns cannot expire it."""
 
-    def __init__(self, args):
+    def __init__(self, args, names=MOVEMENTS):
         self.args = args
+        self.names = names
 
     def catalog(self, base):
         from kortex_api.autogen.messages import Base_pb2
@@ -40,7 +41,7 @@ class KinovaArm:
         from kortex_api.autogen.client_stubs.BaseClientRpc import BaseClient
         with self.connect() as router:
             counts = Counter(item.name for item in self.catalog(BaseClient(router)))
-            invalid = [name for name in MOVEMENTS if counts[name] != 1]
+            invalid = [name for name in self.names if counts[name] != 1]
             if invalid:
                 raise RuntimeError("Expected exactly one saved movement for: " + ", ".join(invalid))
 
@@ -192,6 +193,9 @@ def main():
     parser.add_argument("--kind", choices=("sequence", "action"), default="sequence",
                         help="type of saved robot movement (default: sequence)")
     parser.add_argument("--camera", action="store_true", help="detect human moves with a calibrated USB camera")
+    parser.add_argument("--cartesian", action="store_true",
+                        help="compute grid and X drawing from --robot-calibration instead of saved drawBoard/drawx movements")
+    parser.add_argument("--robot-calibration", default="robot-camera.json")
     parser.add_argument("--camera-index", type=int, default=0)
     parser.add_argument("--calibration", default="board-camera.json")
     parser.add_argument("--ip", default="192.168.1.10")
@@ -203,10 +207,26 @@ def main():
         parser.error("--timeout must be a finite positive number")
     camera = None
     try:
+        cal = None
+        if args.cartesian:
+            from cartesian_arm import load_calibration
+            cal = load_calibration(args.robot_calibration)
         if args.camera:
             from board_camera import BoardCamera
-            camera = BoardCamera(args.camera_index, args.calibration)
-        play(SimulatedArm() if args.simulate else KinovaArm(args), camera=camera)
+            if cal:
+                # Board corners in the image follow from where the robot draws the grid.
+                from cartesian_arm import image_corners
+                data = {"corners": image_corners(cal).tolist(), "resolution": cal["resolution"]}
+                camera = BoardCamera(args.camera_index, data=data)
+            else:
+                camera = BoardCamera(args.camera_index, args.calibration)
+        if cal:
+            from cartesian_arm import TOOL_MOVEMENTS, CartesianArm, KortexPen, SimulatedPen
+            arm = CartesianArm(cal, SimulatedArm() if args.simulate else KinovaArm(args, TOOL_MOVEMENTS),
+                               SimulatedPen if args.simulate else (lambda: KortexPen(args)))
+        else:
+            arm = SimulatedArm() if args.simulate else KinovaArm(args)
+        play(arm, camera=camera)
         return 0
     except (KeyboardInterrupt, EOFError):
         print("\nStopped. No automatic cleanup will run; check the arm before restarting.", file=sys.stderr)

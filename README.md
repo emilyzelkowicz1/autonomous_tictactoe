@@ -110,3 +110,31 @@ The camera detects **new dark ink**, not the shape of an O. Multiple changes, ch
 Each reference and move capture now discards frames for one second, then checks a rolling burst of seven frames for consistent sharpness and exposure. It combines a stable burst using the per-pixel median to reduce noise. Capture retries internally for up to six seconds; if focus or the image remains unstable, it asks you to retry. Do not draw O until it prints `Reference captured`.
 
 Comparison tolerates small stroke-edge changes from focus variation (a three-pixel neighborhood in the rectified board image). It still rejects substantial missing ink, changes in occupied boxes, and multiple new marks. These thresholds are tested on synthetic images and may need tuning for your camera. No image averaging can recover detail from a persistently out-of-focus lens. If focus continues hunting, use the camera's supported controls to focus on the board and lock manual focus. Keep checking the proposed coordinate before confirming it.
+
+## Computed drawing (no taught drawBoard/drawx movements)
+
+`--cartesian` replaces the ten taught drawing movements with Cartesian moves computed from a one-time camera-to-robot calibration. Picking up and putting away the marker and eraser (`getMarker`, `markerDown`, `eraserUp`, `eraseBoard`, `eraserDown`) remain saved movements, since the tool docks are fixed. Use a spring-loaded or otherwise compliant marker holder: the pen is pressed 2 mm below the recorded touch height.
+
+### Calibrate once
+
+With the marker in the gripper (run `getMarker` first) and a blank sheet on the table:
+
+```sh
+python3 manual/robot_camera_calibration.py --ip 192.168.1.10
+```
+
+1. Jog the marker tip until it just touches the paper where the board centre should be, then press Enter.
+2. Jog the arm to a parking pose fully out of the camera view, then press Enter.
+3. Type `YES`. The arm draws nine small crosses over a 22 cm square, parking between each so the camera can find each cross.
+4. A pixel-to-robot mapping is fitted; calibration fails if its error exceeds 3 mm. The result is saved to `robot-camera.json`.
+
+Erase the crosses before playing. If only the camera moved, rerun with `--reuse` to keep the touch and park poses. Options: `--board-size` (default 0.15 m), `--board-yaw` (degrees), `--area`, `--max-error-mm`.
+
+### Play
+
+```sh
+python3 manual/tic_tac_toe.py --cartesian --camera --ip 192.168.1.10
+python3 manual/tic_tac_toe.py --cartesian --simulate      # prints the computed moves
+```
+
+The robot draws the grid centred on the touch point, then each X in the computed centre of its square, and parks after every drawing. With `--camera`, the board corners in the image are derived from the calibration, so `board_camera.py --calibrate` is not needed. Before the first round, every grid and X move is checked to lie inside the calibrated crosses and within reach. With yaw 0, row 1 is the side farthest from the robot base and column 1 is on the left as seen from the base.
