@@ -17,6 +17,25 @@ DEFAULTS = {"press": 0.002, "travel_height": 0.04, "travel_speed": 0.10,
             "draw_speed": 0.03, "max_reach": 0.85, "x_size": 0.6}
 
 
+ORIENTATION_SPEED = 30.0  # deg/s
+
+
+def describe(pose):
+    x, y, z, tx, ty, tz = pose
+    return f"x={x:.3f} y={y:.3f} z={z:.3f} m, theta=({tx:.1f}, {ty:.1f}, {tz:.1f}) deg"
+
+
+def kortex_error(error):
+    """Readable Kortex error code and sub-code, when the exception carries them."""
+    try:
+        from kortex_api.autogen.messages import Errors_pb2
+        code = Errors_pb2.ErrorCodes.Name(error.get_error_code())
+        sub = Errors_pb2.SubErrorCodes.Name(error.get_error_sub_code())
+        return f"{code} / {sub}"
+    except Exception:
+        return str(error) or type(error).__name__
+
+
 def load_calibration(path):
     data = {**DEFAULTS, **json.loads(Path(path).read_text())}
     for key in ("image_to_robot", "resolution", "touch", "park", "reach_area", "board"):
@@ -123,17 +142,26 @@ class KortexPen:
         action.name = "tic tac toe move"
         target = action.reach_pose.target_pose
         target.x, target.y, target.z, target.theta_x, target.theta_y, target.theta_z = pose
+        # Both limits must be set; a zero orientation speed is an invalid constraint.
         action.reach_pose.constraint.speed.translation = speed
+        action.reach_pose.constraint.speed.orientation = ORIENTATION_SPEED
         self.done.clear()
         self.event = None
         try:
-            self.base.ExecuteAction(action)
+            try:
+                self.base.ExecuteAction(action)
+            except Exception as error:
+                raise RuntimeError(f"Arm rejected move to {describe(pose)}: {kortex_error(error)}") from error
             if not self.done.wait(self.args.timeout):
-                raise RuntimeError(f"Move to {pose[:3]} timed out")
+                raise RuntimeError(f"Move to {describe(pose)} timed out")
             if self.event != self.pb.ACTION_END:
-                raise RuntimeError(f"Move to {pose[:3]} aborted")
+                raise RuntimeError(f"Move to {describe(pose)} aborted by the arm "
+                                   "(unreachable pose, joint limit, or protection zone)")
         except BaseException:
-            self.base.Stop()
+            try:
+                self.base.Stop()
+            except Exception:
+                pass
             raise
 
 

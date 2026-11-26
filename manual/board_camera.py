@@ -209,12 +209,67 @@ def calibrate(camera, path):
         cv2.destroyAllWindows()
 
 
+def list_cameras(limit=6):
+    """Print every camera index OpenCV can open, with its resolution."""
+    found = 0
+    for index in range(limit):
+        cap = cv2.VideoCapture(index)
+        ok, frame = cap.read() if cap.isOpened() else (False, None)
+        cap.release()
+        if ok:
+            found += 1
+            print(f'Camera {index}: {frame.shape[1]}x{frame.shape[0]}')
+    if not found:
+        print('No cameras found. Check the USB connection and camera permissions.')
+
+
+def preview(index, robot_calibration=None, calibration=None):
+    """Live view of one camera; overlays the board the game will use, if calibrated."""
+    corners = None
+    if robot_calibration and Path(robot_calibration).exists():
+        from cartesian_arm import image_corners, load_calibration
+        corners, source = image_corners(load_calibration(robot_calibration)), robot_calibration
+    elif calibration and Path(calibration).exists():
+        corners, source = np.asarray(json.loads(Path(calibration).read_text())['corners'], float), calibration
+    cap = cv2.VideoCapture(index)
+    if not cap.isOpened():
+        raise RuntimeError(f'Cannot open camera {index}.')
+    title = f'Camera {index} - Esc to close'
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                raise RuntimeError('Camera capture failed.')
+            if corners is not None:
+                # Outline plus interior grid lines, mapped from board units into the image.
+                h = cv2.getPerspectiveTransform(np.float32([[0, 0], [1, 0], [1, 1], [0, 1]]), np.float32(corners))
+                lines = [[(t, 0), (t, 1)] for t in (0, 1 / 3, 2 / 3, 1)] + [[(0, t), (1, t)] for t in (0, 1 / 3, 2 / 3, 1)]
+                for line in lines:
+                    a, b = cv2.perspectiveTransform(np.float32([line]), h)[0]
+                    cv2.line(frame, tuple(map(int, a)), tuple(map(int, b)), (0, 200, 0), 2)
+                cv2.putText(frame, f'board from {source}', (10, 25), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 200, 0), 2)
+            cv2.putText(frame, f'camera {index}', (10, frame.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, .7, (0, 0, 255), 2)
+            cv2.imshow(title, frame)
+            if cv2.waitKey(30) & 0xff == 27:
+                return
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--camera-index', type=int, default=0)
     parser.add_argument('--calibration', default='board-camera.json')
     parser.add_argument('--calibrate', action='store_true')
+    parser.add_argument('--list', action='store_true', help='list available camera indexes')
+    parser.add_argument('--preview', action='store_true', help='live view with the calibrated board overlaid')
+    parser.add_argument('--robot-calibration', default='robot-camera.json')
     args = parser.parse_args()
+    if args.list:
+        return list_cameras()
+    if args.preview:
+        return preview(args.camera_index, args.robot_calibration, args.calibration)
     camera = BoardCamera(args.camera_index, None if args.calibrate else args.calibration)
     try:
         if args.calibrate:
