@@ -38,6 +38,7 @@ The default uses saved **sequences**. If you create saved **actions** instead, a
 | `drawx11`, `drawx12`, `drawx13` | Move to and draw X in each box of row 1 |
 | `drawx21`, `drawx22`, `drawx23` | Move to and draw X in each box of row 2 |
 | `drawx31`, `drawx32`, `drawx33` | Move to and draw X in each box of row 3 |
+| `drawo11` ... `drawo33` | Same nine boxes, drawing O (used when the robot plays O) |
 | `markerDown` | Put down the marker |
 | `eraserUp` | Pick up the eraser |
 | `eraseBoard` | Erase the board |
@@ -45,7 +46,7 @@ The default uses saved **sequences**. If you create saved **actions** instead, a
 
 Each `drawxRC` movement must include moving to that box, drawing the X, and withdrawing to a position where the person can take their turn. Teach all movements so they can run in the listed order; a box movement must also work after any other box movement. Start each session with the tools put away and a blank board.
 
-Answer `yes` to play and confirm the workspace is clear. The arm runs `getMarker`, then `drawBoard`, then chooses and draws its first X automatically. X moves first. Once the arm stops, draw your O in an empty box and enter its row and column (for example `11`). Confirm you are clear of the workspace before the next robot move.
+Answer `yes` to play, then choose X or O; X always moves first and the robot plays the other symbol, using the `drawx` movements as X or the `drawo` movements as O. Only the movements for the robot's symbol need to exist. Confirm the workspace is clear: the arm runs `getMarker`, then `drawBoard`, and draws its first mark automatically if it is X. Once the arm stops, draw your O in an empty box and enter its row and column (for example `11`). Confirm you are clear of the workspace before the next robot move.
 
 The robot uses minimax to choose a winning move when possible and otherwise force a draw against perfect play. It tracks X and O, rejects occupied or invalid boxes, and automatically detects wins and draws. It never selects a box already marked in its recorded board. There is no camera: you must report your actual O position accurately and place only one O per turn. Each `drawxRC` sequence must be calibrated to the matching physical box.
 
@@ -110,3 +111,7 @@ The camera detects **new dark ink**, not the shape of an O. Multiple changes, ch
 Each reference and move capture now discards frames for one second, then checks a rolling burst of seven frames for consistent sharpness and exposure. It combines a stable burst using the per-pixel median to reduce noise. Capture retries internally for up to six seconds; if focus or the image remains unstable, it asks you to retry. Do not draw O until it prints `Reference captured`.
 
 Comparison tolerates small stroke-edge changes from focus variation (a three-pixel neighborhood in the rectified board image). It still rejects substantial missing ink, changes in occupied boxes, and multiple new marks. These thresholds are tested on synthetic images and may need tuning for your camera. No image averaging can recover detail from a persistently out-of-focus lens. If focus continues hunting, use the camera's supported controls to focus on the board and lock manual focus. Keep checking the proposed coordinate before confirming it.
+
+### Autofocus and moving things around the board
+
+Only the calibrated board area (the four clicked corners) is used for capture and detection, so people or objects moving outside the board are ignored. When the camera opens it warms up for 3 seconds so autofocus can settle; keep the board clear. Each photo then waits `--settle` seconds (default 2.5) before checking a burst of frames. Sharpness is judged by whether it is steady across the burst, not by a fixed level, because a blank board has little detail even in perfect focus. If focus keeps hunting when hands come near, add `--lock-focus` to lock the focus found during warm-up (on cameras that support it). Both options work with `board_camera.py` and `tic_tac_toe.py --camera`.

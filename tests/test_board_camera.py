@@ -87,6 +87,18 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(combined.shape, image.shape)
         self.assertLess(np.abs(combined.astype(int) - image).mean(), 1)
 
+    def test_plain_in_focus_board_is_not_called_blurry(self):
+        # A light board with faint lines has little detail even when perfectly focused.
+        image = np.full((600, 600, 3), 235, np.uint8)
+        for n in (200, 400):
+            cv2.line(image, (n, 0), (n, 599), (225, 225, 225), 2)
+            cv2.line(image, (0, n), (599, n), (225, 225, 225), 2)
+        rng = np.random.default_rng(1)
+        frames = [np.clip(image.astype(int) + rng.integers(0, 2, image.shape), 0, 255).astype('uint8')
+                  for _ in range(7)]
+        self.assertLess(cv2.Laplacian(cv2.cvtColor(frames[0], cv2.COLOR_BGR2GRAY), cv2.CV_64F).var(), 15)
+        camera.combine_stable_frames(frames)  # must not raise
+
     def test_unsettled_or_blurry_burst_rejected(self):
         image = self.blank()
         blurred = cv2.GaussianBlur(image, (31, 31), 8)

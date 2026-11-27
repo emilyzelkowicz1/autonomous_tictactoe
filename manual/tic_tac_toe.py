@@ -1,4 +1,4 @@
-"""Minimax tic-tac-toe using saved Kinova movements."""
+"""Minimax tic-tac-toe using saved Kinova movements. The person chooses X or O; X goes first."""
 
 import argparse
 from functools import lru_cache
@@ -8,12 +8,16 @@ import sys
 import threading
 
 CELLS = tuple(f"{row}{col}" for row in range(1, 4) for col in range(1, 4))
-MOVEMENTS = ("getMarker", "drawBoard", *(f"drawx{cell}" for cell in CELLS),
-             "markerDown", "eraserUp", "eraseBoard", "eraserDown")
+TOOLS = ("getMarker", "drawBoard", "markerDown", "eraserUp", "eraseBoard", "eraserDown")
+
+
+def movements_for(robot):
+    """Saved movements needed when the robot plays `robot` ("X" uses drawx11..., "O" drawo11...)."""
+    return (*TOOLS, *(f"draw{robot.lower()}{cell}" for cell in CELLS))
 
 
 class SimulatedArm:
-    def validate(self):
+    def validate(self, names=()):
         pass
 
     def run(self, name):
@@ -36,11 +40,11 @@ class KinovaArm:
         from utilities import DeviceConnection
         return DeviceConnection.createTcpConnection(self.args)
 
-    def validate(self):
+    def validate(self, names):
         from kortex_api.autogen.client_stubs.BaseClientRpc import BaseClient
         with self.connect() as router:
             counts = Counter(item.name for item in self.catalog(BaseClient(router)))
-            invalid = [name for name in MOVEMENTS if counts[name] != 1]
+            invalid = [name for name in names if counts[name] != 1]
             if invalid:
                 raise RuntimeError("Expected exactly one saved movement for: " + ", ".join(invalid))
 
@@ -116,14 +120,23 @@ def minimax(board, turn):
     return max(scores) if turn == "X" else min(scores)
 
 
-def choose_x(board):
-    """Return an empty cell for X, preferring faster wins and a central opening."""
+def choose_move(board, player):
+    """Return an empty cell for `player`, preferring faster wins and a central opening.
+
+    Scores are from X's point of view, so X takes the highest and O the lowest.
+    """
     board = tuple(board)
     if outcome(board) is not None:
         raise ValueError("The round has already ended")
-    i = max((i for i in MOVE_ORDER if not board[i]),
-            key=lambda i: minimax(board[:i] + ("X",) + board[i + 1:], "O"))
+    other = "O" if player == "X" else "X"
+    pick = max if player == "X" else min
+    i = pick((i for i in MOVE_ORDER if not board[i]),
+             key=lambda i: minimax(board[:i] + (player,) + board[i + 1:], other))
     return CELLS[i]
+
+
+def choose_x(board):
+    return choose_move(board, "X")
 
 
 def show_board(board, write):
@@ -131,53 +144,71 @@ def show_board(board, write):
         write(" | ".join(board[i] or CELLS[i] for i in range(row * 3, row * 3 + 3)))
 
 
+def ask_symbol(read=input, write=print):
+    while True:
+        answer = read("Do you want to be X or O? X goes first. (x/o): ").strip().upper()
+        if answer in ("X", "O"):
+            return answer
+        write("Please enter X or O.")
+
+
+def human_turn(board, human, camera, read, write):
+    """Get the box where the person drew their mark; returns a cell or 'done'."""
+    reference = camera.baseline(read, write, human) if camera else None
+    write(f"Once the arm has stopped, draw {human} in an empty box, then move clear.")
+    while True:
+        cell = (camera.human_move(reference, board, read, write, human) if camera else
+                read(f"Where did you draw {human}? Enter row/column, or 'done' to end: ").strip().lower())
+        if cell == "done":
+            return cell
+        if cell not in CELLS:
+            write("Enter a row and column from 1 to 3, such as 11 or 23.")
+            continue
+        if board[CELLS.index(cell)]:
+            write(f"That box is occupied. Enter the empty box where you drew {human}.")
+            continue
+        return cell
+
+
 def play(arm, read=input, write=print, camera=None):
-    """X moves first; the operator reports each O after drawing it."""
-    validated = False
+    """The person picks X or O, X moves first; the robot plays the other symbol."""
+    validated = set()
     while ask_yes_no("Do you want to play a round of tic tac toe? (yes/no): ", read, write):
-        if not validated:
-            arm.validate()
-            validated = True
+        human = ask_symbol(read, write)
+        robot = "O" if human == "X" else "X"
+        if robot not in validated:
+            arm.validate(movements_for(robot))
+            validated.add(robot)
         write("Clear the board area before continuing; the arm will move.")
         if not ask_yes_no("Is the workspace clear and ready? (yes/no): ", read, write):
             continue
         arm.run("getMarker")
         arm.run("drawBoard")
         board = [""] * 9
-        write("I play X first. You play O. Boxes: 11 12 13 / 21 22 23 / 31 32 33.")
+        write(f"You are {human}, I am {robot}. X goes first. Boxes: 11 12 13 / 21 22 23 / 31 32 33.")
+        turn = "X"
         while outcome(board) is None:
-            cell = choose_x(board)
-            write(f"I choose {cell}.")
-            arm.run(f"drawx{cell}")
-            board[CELLS.index(cell)] = "X"
-            show_board(board, write)
-            if outcome(board) is not None:
-                break
-            reference = camera.baseline(read, write) if camera else None
-            write("Once the arm has stopped, draw O in an empty box, then move clear.")
-            while True:
-                cell = (camera.human_move(reference, board, read, write) if camera else
-                        read("Where did you draw O? Enter row/column, or 'done' to end: ").strip().lower())
-                if cell == "done":
-                    break
-                if cell not in CELLS:
-                    write("Enter a row and column from 1 to 3, such as 11 or 23.")
-                    continue
-                if board[CELLS.index(cell)]:
-                    write("That box is occupied. Enter the empty box where you drew O.")
-                    continue
-                board[CELLS.index(cell)] = "O"
+            if turn == robot:
+                cell = choose_move(board, robot)
+                write(f"I choose {cell}.")
+                arm.run(f"draw{robot.lower()}{cell}")
+                board[CELLS.index(cell)] = robot
                 show_board(board, write)
-                break
-            if cell == "done":
-                write("Round ended by the user.")
-                break
-            if outcome(board) is None:
-                while not ask_yes_no("Are you clear of the workspace for my next X? (yes/no): ", read, write):
-                    write("Waiting for the workspace to be clear.")
+            else:
+                cell = human_turn(board, human, camera, read, write)
+                if cell == "done":
+                    write("Round ended by the user.")
+                    break
+                board[CELLS.index(cell)] = human
+                show_board(board, write)
+                if outcome(board) is None:
+                    while not ask_yes_no(f"Are you clear of the workspace for my next {robot}? (yes/no): ", read, write):
+                        write("Waiting for the workspace to be clear.")
+            turn = "O" if turn == "X" else "X"
         result = outcome(board)
         if result:
-            write("The round is a draw." if result == "draw" else f"{result} wins!")
+            write("The round is a draw." if result == "draw" else
+                  f"{result} wins! " + ("I win." if result == robot else "You win."))
         # Do not move back into the board area until the human is clear.
         while not ask_yes_no("Ready to put the marker away and erase? Clear the workspace (yes/no): ", read, write):
             write("Waiting for the workspace to be clear.")
@@ -194,6 +225,8 @@ def main():
     parser.add_argument("--camera", action="store_true", help="detect human moves with a calibrated USB camera")
     parser.add_argument("--camera-index", type=int, default=0)
     parser.add_argument("--calibration", default="board-camera.json")
+    parser.add_argument("--settle", type=float, default=2.5, help="seconds to let autofocus settle before each photo")
+    parser.add_argument("--lock-focus", action="store_true", help="lock camera focus after warm-up, if supported")
     parser.add_argument("--ip", default="192.168.1.10")
     parser.add_argument("-u", "--username", default="admin")
     parser.add_argument("-p", "--password", default="admin")
@@ -205,7 +238,7 @@ def main():
     try:
         if args.camera:
             from board_camera import BoardCamera
-            camera = BoardCamera(args.camera_index, args.calibration)
+            camera = BoardCamera(args.camera_index, args.calibration, settle=args.settle, lock_focus=args.lock_focus)
         play(SimulatedArm() if args.simulate else KinovaArm(args), camera=camera)
         return 0
     except (KeyboardInterrupt, EOFError):

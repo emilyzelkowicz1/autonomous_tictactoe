@@ -70,9 +70,11 @@ def combine_stable_frames(frames):
         raise UncertainMove('Need seven matching camera frames.')
     grays = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in frames]
     focus = [cv2.Laplacian(g, cv2.CV_64F).var() for g in grays]
-    if min(focus) < 15:
-        raise UncertainMove('Image is too blurry. Check focus and distance from the board.')
-    if max(focus) / min(focus) > 1.35:
+    # A blank, in-focus board has very little detail, so sharpness is judged by
+    # whether it is steady across the burst (autofocus has stopped), not by a fixed level.
+    if min(focus) < 1:
+        raise UncertainMove('Image has no detail at all. Check the lens cap, lighting and camera index.')
+    if max(focus) / min(focus) > 1.5:
         raise UncertainMove('Camera is still focusing. Keep the view clear and retry.')
     for gray in grays[1:]:
         diff = np.abs(gray.astype(np.int16) - grays[0].astype(np.int16))
@@ -94,18 +96,38 @@ def validate_calibration(data):
 
 
 class BoardCamera:
-    def __init__(self, index=0, calibration=None):
+    """Only the calibrated board area is used: anything moving outside it is ignored."""
+
+    def __init__(self, index=0, calibration=None, settle=2.5, warmup=3.0, lock_focus=False):
         self.cap = cv2.VideoCapture(index)
         if not self.cap.isOpened():
             self.cap.release()
             raise RuntimeError(f'Cannot open camera {index}. Check USB connection and camera permissions.')
+        self.settle = settle
         try:
             self.data = json.loads(Path(calibration).read_text()) if calibration else None
             if self.data:
                 self.points = validate_calibration(self.data)
+            self.warm_up(warmup, lock_focus)
         except BaseException:
             self.close()
             raise
+
+    def warm_up(self, seconds, lock_focus):
+        """Give autofocus and exposure time to settle on the board after opening."""
+        if seconds > 0:
+            print(f'Camera warming up for {seconds:g} s; keep the board clear...')
+        start = time.monotonic()
+        while time.monotonic() - start < seconds:
+            if not self.cap.read()[0]:
+                raise RuntimeError('Camera capture failed during warm-up.')
+        if lock_focus:
+            # Keep the focus autofocus just found, so hands near the board cannot make it hunt.
+            # Not every camera supports this; unsupported cameras simply keep autofocus.
+            if self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0):
+                print('Autofocus locked at the current focus.')
+            else:
+                print('This camera does not allow locking focus; autofocus stays on.')
 
     def close(self):
         self.cap.release()
@@ -123,14 +145,14 @@ class BoardCamera:
         start = time.monotonic()
         burst = deque(maxlen=7)
         reason = 'Camera did not settle.'
-        while time.monotonic() - start < 6:
+        while time.monotonic() - start < self.settle + 10:
             ok, frame = self.cap.read()
             if not ok:
                 raise RuntimeError('Camera capture failed. No robot move will be selected.')
             height, width = frame.shape[:2]
             if [width, height] != self.data['resolution']:
                 raise RuntimeError('Camera resolution changed. Recalibrate before playing.')
-            if time.monotonic() - start < 1:
+            if time.monotonic() - start < self.settle:
                 continue
             matrix = cv2.getPerspectiveTransform(self.points, np.float32([[0, 0], [599, 0], [599, 599], [0, 599]]))
             burst.append(cv2.warpPerspective(frame, matrix, (SIZE, SIZE)))
@@ -141,30 +163,30 @@ class BoardCamera:
                     reason = str(error)
         raise UncertainMove(reason)
 
-    def baseline(self, read=input, write=print):
+    def baseline(self, read=input, write=print, symbol='O'):
         while True:
-            answer = read('Before drawing O, clear the view and press Enter for the reference (or quit): ')
+            answer = read(f'Before drawing {symbol}, clear the view and press Enter for the reference (or quit): ')
             if answer.strip().lower() == 'quit':
                 raise KeyboardInterrupt
             write('Capturing several frames; keep the board clear while the camera settles...')
             try:
                 reference = self.capture()
             except UncertainMove as error:
-                write(f'Reference not accepted: {error} Do not draw O yet; retry or enter quit.')
+                write(f'Reference not accepted: {error} Do not draw {symbol} yet; retry or enter quit.')
                 continue
-            write('Reference captured. Draw one O now, then move your hand clear.')
+            write(f'Reference captured. Draw one {symbol} now, then move your hand clear.')
             return reference
 
-    def human_move(self, reference, board, read=input, write=print):
+    def human_move(self, reference, board, read=input, write=print, symbol='O'):
         while True:
-            if read("After drawing O and moving clear, press Enter to photograph it (or 'done'): ").strip().lower() == 'done':
+            if read(f"After drawing {symbol} and moving clear, press Enter to photograph it (or 'done'): ").strip().lower() == 'done':
                 return 'done'
             try:
                 cell = detect_move(reference, self.capture(), board)
             except UncertainMove as error:
                 write(f'No move accepted: {error} Retry the picture, or enter done to end the round.')
                 continue
-            answer = read(f'Detected O in {cell}. Is that correct? (yes/no): ').strip().lower()
+            answer = read(f'Detected {symbol} in {cell}. Is that correct? (yes/no): ').strip().lower()
             if answer in ('yes', 'y'):
                 return cell
             write('Detection rejected. The reference stays unchanged; clear the view and retry.')
@@ -206,8 +228,11 @@ def main():
     parser.add_argument('--camera-index', type=int, default=0)
     parser.add_argument('--calibration', default='board-camera.json')
     parser.add_argument('--calibrate', action='store_true')
+    parser.add_argument('--settle', type=float, default=2.5, help='seconds to let autofocus settle before each photo')
+    parser.add_argument('--lock-focus', action='store_true', help='lock focus after warm-up, if the camera allows it')
     args = parser.parse_args()
-    camera = BoardCamera(args.camera_index, None if args.calibrate else args.calibration)
+    camera = BoardCamera(args.camera_index, None if args.calibrate else args.calibration,
+                         settle=args.settle, lock_focus=args.lock_focus)
     try:
         if args.calibrate:
             calibrate(camera, args.calibration)
