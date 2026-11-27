@@ -115,3 +115,11 @@ Comparison tolerates small stroke-edge changes from focus variation (a three-pix
 ### Autofocus and moving things around the board
 
 Only the calibrated board area (the four clicked corners) is used for capture and detection, so people or objects moving outside the board are ignored. When the camera opens it warms up for 6 seconds so autofocus can settle, and every photo (each reference and each move) again waits 6 seconds before checking a burst of frames; keep the board clear while it waits. Change both with `--settle`. Sharpness is judged by whether it is steady across the burst, not by a fixed level, because a blank board has little detail even in perfect focus. If focus keeps hunting when hands come near, add `--lock-focus` to lock the focus found during warm-up (on cameras that support it). Both options work with `board_camera.py` and `tic_tac_toe.py --camera`.
+
+### Detecting marks on a whiteboard
+
+Ink is judged against the board around it, not against fixed darkness levels, so a greyish marker line on a whiteboard counts and soft shadows or lighting gradients do not. Anything solid and dark covering a large part of a square (a hand, the arm) is rejected. Each photo is the median of 15 frames (`--burst`), which lowers noise so fainter lines can be detected.
+
+Calibration asks the camera for 1280x720 (`--resolution`); the game then uses whatever resolution the calibration recorded. Recalibrate after changing it. The board should fill as much of the camera view as possible: thin lines on a board that covers a small part of the image become faint after the board is stretched to 600x600 pixels.
+
+When a move is not accepted, the program prints how much of each square changed and saves `camera-debug/move-HHMMSS-before.png`, `-after.png` and `-changes.png` (new ink in red, squares outlined in green).

@@ -20,43 +20,90 @@ class UncertainMove(ValueError):
     pass
 
 
+def ink_darkness(image):
+    """How much darker each pixel is than its surroundings (0 on plain board).
+
+    Comparing with a wide local median cancels shadows, glare gradients and
+    exposure shifts, which change whole areas smoothly, but keeps pen strokes,
+    which are thin and sharp.
+    """
+    gray = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+    background = cv2.medianBlur(gray, 41)
+    return np.clip(background.astype(np.float32) - gray.astype(np.float32), 0, None)
+
+
+def cell_changes(before, after):
+    """Per-pixel new and removed ink between two board images, judged against the board itself.
+
+    Thresholds are relative: ink is anything clearly darker than the board around it,
+    and "clearly" is set from the measured camera noise. A greyish marker line on a
+    whiteboard therefore counts even though it is far from black.
+    Returns (added, removed, exposure shift, threshold used).
+    """
+    a_gray = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    b_gray = cv2.cvtColor(after, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    exposure = float(np.median(a_gray - b_gray))
+    a, b = ink_darkness(before), ink_darkness(after)
+    delta = b - a
+    noise = 1.4826 * float(np.median(np.abs(delta - np.median(delta))))
+    threshold = max(15.0, 5 * noise)
+    # Existing strokes: clearly darker than their surroundings. Focus changes move their
+    # edges slightly, so only ink beyond a small neighbourhood of an old stroke is new.
+    old_ink = (a > max(25.0, 2 * threshold)).astype(np.uint8)
+    new_ink = (b > threshold).astype(np.uint8)
+    kernel = np.ones((7, 7), np.uint8)
+    added = (new_ink > 0) & (cv2.dilate(old_ink, kernel) == 0) & (delta > threshold)
+    removed = (old_ink > 0) & (cv2.dilate(new_ink, kernel) == 0) & (delta < -threshold)
+    return added, removed, exposure, threshold
+
+
+def covered(before, after, exposure):
+    """Pixels much darker than before in absolute terms: a hand, arm or object, not ink or shadow."""
+    a = cv2.GaussianBlur(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY), (9, 9), 0).astype(np.float32)
+    b = cv2.GaussianBlur(cv2.cvtColor(after, cv2.COLOR_BGR2GRAY), (9, 9), 0).astype(np.float32)
+    return (a - b - exposure) > 40
+
+
+def cell_region(i):
+    """Inside of a square, skipping the grid lines and a narrow border."""
+    row, col = divmod(i, 3)
+    return np.s_[row * 200 + 20:(row + 1) * 200 - 20, col * 200 + 20:(col + 1) * 200 - 20]
+
+
+def change_report(before, after):
+    """Percent of each square that changed, as three printable rows."""
+    added, removed, _, threshold = cell_changes(before, after)
+    pct = [100 * float(np.mean((added | removed)[cell_region(i)])) for i in range(9)]
+    rows = ['   '.join(f'{CELLS[r * 3 + c]}: {pct[r * 3 + c]:5.1f}%' for c in range(3)) for r in range(3)]
+    return rows, threshold
+
+
 def detect_move(before, after, board):
     """Return one newly marked empty cell or reject an ambiguous image pair."""
     if before.shape != after.shape or before.shape[:2] != (SIZE, SIZE):
         raise UncertainMove('Camera image dimensions changed; recalibrate.')
     if len(board) != 9:
         raise ValueError('Expected nine board cells')
-    a = cv2.GaussianBlur(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY), (5, 5), 0)
-    b = cv2.GaussianBlur(cv2.cvtColor(after, cv2.COLOR_BGR2GRAY), (5, 5), 0)
-    delta = a.astype(np.float32) - b.astype(np.float32)
-    # Compensate for a small uniform exposure change, but reject large ones.
-    exposure = float(np.median(delta))
+    added, removed, exposure, _ = cell_changes(before, after)
     if abs(exposure) > 20:
         raise UncertainMove('Lighting changed too much. Restore the lighting and retry.')
-    delta -= exposure
-    # Focus changes alter stroke edges without changing which box is occupied.
-    # Only count ink beyond a small neighborhood of the previous stroke.
-    old_ink = (a < 160).astype(np.uint8)
-    new_ink = (b.astype(np.float32) + exposure < 160).astype(np.uint8)
-    kernel = np.ones((7, 7), np.uint8)
-    added = (new_ink > 0) & (cv2.dilate(old_ink, kernel) == 0) & (delta > 35)
-    removed = (old_ink > 0) & (cv2.dilate(new_ink, kernel) == 0) & (delta < -35)
+    blocked = covered(before, after, exposure)
+    for i, cell in enumerate(CELLS):
+        if float(np.mean(blocked[cell_region(i)])) > .25:
+            raise UncertainMove(f'Something dark is covering box {cell} (hand, arm or object). Clear the view.')
     changed = added | removed
     candidates = []
     for i, cell in enumerate(CELLS):
-        row, col = divmod(i, 3)
-        # Ignore grid lines and a narrow border within each square.
-        region = np.s_[row * 200 + 20:(row + 1) * 200 - 20,
-                       col * 200 + 20:(col + 1) * 200 - 20]
+        region = cell_region(i)
         fraction = float(np.mean(changed[region]))
         ink = float(np.mean(added[region]))
         erased = float(np.mean(removed[region]))
         if erased > .008:
             raise UncertainMove('Existing ink moved or disappeared. Check alignment and occlusion.')
-        if fraction > .008:
+        if fraction > .005:
             if board[i]:
                 raise UncertainMove(f'Occupied box {cell} changed. Check the board and camera.')
-            if ink < .008 or ink > .22:
+            if ink < .005 or ink > .22:
                 raise UncertainMove('Change is too faint or too large. Clear hands and shadows.')
             candidates.append(cell)
     if len(candidates) != 1:
@@ -64,10 +111,26 @@ def detect_move(before, after, board):
     return candidates[0]
 
 
+def save_debug(before, after, folder='camera-debug'):
+    """Write the two board images and a picture of what changed; returns the file prefix."""
+    Path(folder).mkdir(exist_ok=True)
+    prefix = str(Path(folder) / time.strftime('move-%H%M%S'))
+    added, removed, _, _ = cell_changes(before, after)
+    diff = after.copy()
+    diff[added] = (0, 0, 255)      # new ink in red
+    diff[removed] = (255, 0, 0)    # vanished ink in blue
+    for i in range(9):
+        r = cell_region(i)
+        cv2.rectangle(diff, (r[1].start, r[0].start), (r[1].stop, r[0].stop), (0, 200, 0), 1)
+    for name, image in (('before', before), ('after', after), ('changes', diff)):
+        cv2.imwrite(f'{prefix}-{name}.png', image)
+    return prefix
+
+
 def combine_stable_frames(frames):
     """Combine a settled burst; reject blur, motion and changing exposure."""
     if len(frames) < 7 or any(f.shape != frames[0].shape for f in frames):
-        raise UncertainMove('Need seven matching camera frames.')
+        raise UncertainMove('Need at least seven matching camera frames.')
     grays = [cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in frames]
     focus = [cv2.Laplacian(g, cv2.CV_64F).var() for g in grays]
     # A blank, in-focus board has very little detail, so sharpness is judged by
@@ -98,17 +161,24 @@ def validate_calibration(data):
 class BoardCamera:
     """Only the calibrated board area is used: anything moving outside it is ignored."""
 
-    def __init__(self, index=0, calibration=None, settle=6.0, warmup=None, lock_focus=False):
+    def __init__(self, index=0, calibration=None, settle=6.0, warmup=None, lock_focus=False,
+                 burst=15, resolution=(1280, 720)):
         """`settle`: seconds autofocus gets before every photo; also the warm-up unless `warmup` is given."""
         self.cap = cv2.VideoCapture(index)
         if not self.cap.isOpened():
             self.cap.release()
             raise RuntimeError(f'Cannot open camera {index}. Check USB connection and camera permissions.')
         self.settle = settle
+        self.burst = max(7, burst)
         try:
             self.data = json.loads(Path(calibration).read_text()) if calibration else None
             if self.data:
                 self.points = validate_calibration(self.data)
+            # Ask for the calibrated resolution (or a high one when calibrating): more
+            # pixels on the board make thin pen lines darker and easier to detect.
+            width, height = self.data['resolution'] if self.data else resolution
+            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
             self.warm_up(settle if warmup is None else warmup, lock_focus)
         except BaseException:
             self.close()
@@ -144,7 +214,7 @@ class BoardCamera:
     def capture(self):
         # Keep consuming frames during warmup so stale USB buffers are drained.
         start = time.monotonic()
-        burst = deque(maxlen=7)
+        burst = deque(maxlen=self.burst)
         reason = 'Camera did not settle.'
         print(f'  Waiting {self.settle:g} s for the camera to focus; keep the board clear...')
         while time.monotonic() - start < self.settle + 10:
@@ -158,7 +228,7 @@ class BoardCamera:
                 continue
             matrix = cv2.getPerspectiveTransform(self.points, np.float32([[0, 0], [599, 0], [599, 599], [0, 599]]))
             burst.append(cv2.warpPerspective(frame, matrix, (SIZE, SIZE)))
-            if len(burst) == 7:
+            if len(burst) == self.burst:
                 try:
                     return combine_stable_frames(list(burst))
                 except UncertainMove as error:
@@ -183,9 +253,17 @@ class BoardCamera:
             if read(f"After drawing {symbol} and moving clear, press Enter to photograph it (or 'done'): ").strip().lower() == 'done':
                 return 'done'
             try:
-                cell = detect_move(reference, self.capture(), board)
+                after = self.capture()
+                cell = detect_move(reference, after, board)
             except UncertainMove as error:
                 write(f'No move accepted: {error} Retry the picture, or enter done to end the round.')
+                if 'after' in locals() and after is not None and after.shape == reference.shape:
+                    rows, threshold = change_report(reference, after)
+                    write(f'  Changed area per square (a move needs about 0.5% or more; ink threshold {threshold:.0f}):')
+                    for row in rows:
+                        write('    ' + row)
+                    write(f'  Saved {save_debug(reference, after)}-before/after/changes.png (new ink in red).')
+                after = None
                 continue
             answer = read(f'Detected {symbol} in {cell}. Is that correct? (yes/no): ').strip().lower()
             if answer in ('yes', 'y'):
@@ -195,6 +273,7 @@ class BoardCamera:
 
 def calibrate(camera, path):
     frame = camera.frame()
+    print(f'Calibrating at {frame.shape[1]}x{frame.shape[0]}. Click the outer corners of the playing grid.')
     points = []
     title = 'Click: top-left, top-right, bottom-right, bottom-left. Enter=save R=reset Esc=cancel'
     def click(event, x, y, flags, param):
@@ -232,9 +311,13 @@ def main():
     parser.add_argument('--settle', type=float, default=6.0,
                         help='seconds autofocus gets when the camera opens and before every photo (default 6)')
     parser.add_argument('--lock-focus', action='store_true', help='lock focus after warm-up, if the camera allows it')
+    parser.add_argument('--burst', type=int, default=15, help='frames averaged into each photo (default 15)')
+    parser.add_argument('--resolution', default='1280x720',
+                        help='camera resolution to request when calibrating (default 1280x720)')
     args = parser.parse_args()
+    resolution = tuple(int(v) for v in args.resolution.lower().split('x'))
     camera = BoardCamera(args.camera_index, None if args.calibrate else args.calibration,
-                         settle=args.settle, lock_focus=args.lock_focus)
+                         settle=args.settle, lock_focus=args.lock_focus, burst=args.burst, resolution=resolution)
     try:
         if args.calibrate:
             calibrate(camera, args.calibration)
