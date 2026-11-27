@@ -102,6 +102,29 @@ class GameTests(unittest.TestCase):
         self.assertEqual(self.play(['yes', 'o', 'no', 'no']), ['validate'])
 
 
+class ResolveTests(unittest.TestCase):
+    class Item:
+        def __init__(self, name):
+            self.name = name
+
+    def test_action_preferred_over_sequence_with_same_name(self):
+        action, sequence = self.Item('getMarker'), self.Item('getMarker')
+        items = [('action', action), ('sequence', sequence)]
+        self.assertEqual(game.KinovaArm.resolve(items, 'getMarker'), ('action', action))
+
+    def test_sequence_used_when_no_action(self):
+        sequence = self.Item('drawBoard')
+        items = [('action', self.Item('getMarker')), ('sequence', sequence)]
+        self.assertEqual(game.KinovaArm.resolve(items, 'drawBoard'), ('sequence', sequence))
+
+    def test_missing_or_duplicate_rejected(self):
+        items = [('action', self.Item('drawx11')), ('action', self.Item('drawx11'))]
+        with self.assertRaisesRegex(RuntimeError, 'More than one'):
+            game.KinovaArm.resolve(items, 'drawx11')
+        with self.assertRaisesRegex(RuntimeError, 'No saved'):
+            game.KinovaArm.resolve(items, 'drawo11')
+
+
 class SymbolTests(unittest.TestCase):
     def test_person_x_goes_first_and_robot_draws_o(self):
         arm = Arm()

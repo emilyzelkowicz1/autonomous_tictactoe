@@ -2,7 +2,6 @@
 
 import argparse
 from functools import lru_cache
-from collections import Counter
 import math
 import sys
 import threading
@@ -31,10 +30,27 @@ class KinovaArm:
         self.args = args
 
     def catalog(self, base):
+        """Saved movements as (kind, item) pairs, actions first when --kind is auto."""
         from kortex_api.autogen.messages import Base_pb2
-        if self.args.kind == "sequence":
-            return list(base.ReadAllSequences().sequence_list)
-        return list(base.ReadAllActions(Base_pb2.RequestedActionType()).action_list)
+        kinds = ("action", "sequence") if self.args.kind == "auto" else (self.args.kind,)
+        items = []
+        for kind in kinds:
+            if kind == "action":
+                items += [("action", a) for a in base.ReadAllActions(Base_pb2.RequestedActionType()).action_list]
+            else:
+                items += [("sequence", q) for q in base.ReadAllSequences().sequence_list]
+        return items
+
+    @staticmethod
+    def resolve(items, name):
+        """The one saved movement to run for `name`: an action if there is one, else a sequence."""
+        for kind in ("action", "sequence"):
+            matches = [item for k, item in items if k == kind and item.name == name]
+            if len(matches) > 1:
+                raise RuntimeError(f"More than one saved {kind} is named {name!r}")
+            if matches:
+                return kind, matches[0]
+        raise RuntimeError(f"No saved action or sequence named {name!r}")
 
     def connect(self):
         from utilities import DeviceConnection
@@ -43,10 +59,16 @@ class KinovaArm:
     def validate(self, names):
         from kortex_api.autogen.client_stubs.BaseClientRpc import BaseClient
         with self.connect() as router:
-            counts = Counter(item.name for item in self.catalog(BaseClient(router)))
-            invalid = [name for name in names if counts[name] != 1]
-            if invalid:
-                raise RuntimeError("Expected exactly one saved movement for: " + ", ".join(invalid))
+            items = self.catalog(BaseClient(router))
+        problems = []
+        for name in names:
+            try:
+                kind, _ = self.resolve(items, name)
+                print(f"  {name}: saved {kind}")
+            except RuntimeError as error:
+                problems.append(str(error))
+        if problems:
+            raise RuntimeError("; ".join(problems))
 
     def run(self, name):
         from kortex_api.autogen.client_stubs.BaseClientRpc import BaseClient
@@ -54,34 +76,52 @@ class KinovaArm:
         from run_sequence import run_sequence
         with self.connect() as router:
             base = BaseClient(router)
-            matches = [item for item in self.catalog(base) if item.name == name]
-            if len(matches) != 1:
-                raise RuntimeError(f"Expected exactly one saved movement named {name!r}")
-            if self.args.kind == "sequence":
-                if not run_sequence(base, matches[0], self.args.timeout):
+            kind, item = self.resolve(self.catalog(base), name)
+            if kind == "sequence":
+                if not run_sequence(base, item, self.args.timeout):
                     raise RuntimeError(f"Movement {name!r} did not complete")
                 return
             done = threading.Event()
             result = []
 
+            # A multi-position action is checked first (PREPROCESS events), then played
+            # through all its positions; only ACTION_END means the whole action is finished.
+            finished = {Base_pb2.ACTION_END, Base_pb2.ACTION_ABORT}
+            if hasattr(Base_pb2, "ACTION_PREPROCESS_ABORT"):
+                finished.add(Base_pb2.ACTION_PREPROCESS_ABORT)
+
             def on_notification(notification):
-                if notification.action_event in (Base_pb2.ACTION_END, Base_pb2.ACTION_ABORT):
-                    result.append(notification.action_event)
+                event = notification.action_event
+                if event != getattr(Base_pb2, "ACTION_FEEDBACK", None):
+                    print(f"  {name}: {Base_pb2.ActionEvent.Name(event)}")
+                if event in finished:
+                    result.append(notification)
                     done.set()
 
             handle = base.OnNotificationActionTopic(on_notification, Base_pb2.NotificationOptions())
             try:
                 print(f"Running {name} ...")
-                base.ExecuteActionFromReference(matches[0].handle)
+                base.ExecuteActionFromReference(item.handle)
                 if not done.wait(self.args.timeout):
                     raise RuntimeError(f"Movement {name!r} timed out")
-                if result[0] != Base_pb2.ACTION_END:
-                    raise RuntimeError(f"Movement {name!r} aborted")
+                if result[0].action_event != Base_pb2.ACTION_END:
+                    raise RuntimeError(f"Movement {name!r} aborted by the arm: {abort_reason(result[0])}")
             except BaseException:
                 base.Stop()
                 raise
             finally:
                 base.Unsubscribe(handle)
+
+
+def abort_reason(notification):
+    """The arm's stated reason for stopping an action, when it gives one."""
+    try:
+        from kortex_api.autogen.messages import Errors_pb2
+        if notification.abort_details:
+            return Errors_pb2.SubErrorCodes.Name(notification.abort_details)
+    except Exception:
+        pass
+    return "no reason given (check the web app for faults, joint limits or protection zones)"
 
 
 def ask_yes_no(prompt, read=input, write=print):
@@ -220,8 +260,9 @@ def play(arm, read=input, write=print, camera=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--simulate", action="store_true", help="print movements without connecting to a robot")
-    parser.add_argument("--kind", choices=("sequence", "action"), default="sequence",
-                        help="type of saved robot movement (default: sequence)")
+    parser.add_argument("--kind", choices=("auto", "action", "sequence"), default="auto",
+                        help="type of saved robot movement; auto runs the action with that name, "
+                             "or the sequence if there is no such action (default: auto)")
     parser.add_argument("--camera", action="store_true", help="detect human moves with a calibrated USB camera")
     parser.add_argument("--camera-index", type=int, default=0)
     parser.add_argument("--calibration", default="board-camera.json")
