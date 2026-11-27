@@ -269,7 +269,8 @@ def main():
     parser.add_argument("--no-camera", action="store_true", help="type each move instead of using the camera")
     parser.add_argument("--camera-index", type=int, default=0)
     parser.add_argument("--calibration", default="board-camera.json")
-    parser.add_argument("--settle", type=float, default=2.5, help="seconds to let autofocus settle before each photo")
+    parser.add_argument("--settle", type=float, default=6.0,
+                        help="seconds autofocus gets when the camera opens and before every photo (default 6)")
     parser.add_argument("--lock-focus", action="store_true", help="lock camera focus after warm-up, if supported")
     parser.add_argument("--ip", default="192.168.1.10")
     parser.add_argument("-u", "--username", default="admin")

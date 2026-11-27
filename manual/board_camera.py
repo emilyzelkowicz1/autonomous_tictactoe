@@ -98,7 +98,8 @@ def validate_calibration(data):
 class BoardCamera:
     """Only the calibrated board area is used: anything moving outside it is ignored."""
 
-    def __init__(self, index=0, calibration=None, settle=2.5, warmup=3.0, lock_focus=False):
+    def __init__(self, index=0, calibration=None, settle=6.0, warmup=None, lock_focus=False):
+        """`settle`: seconds autofocus gets before every photo; also the warm-up unless `warmup` is given."""
         self.cap = cv2.VideoCapture(index)
         if not self.cap.isOpened():
             self.cap.release()
@@ -108,7 +109,7 @@ class BoardCamera:
             self.data = json.loads(Path(calibration).read_text()) if calibration else None
             if self.data:
                 self.points = validate_calibration(self.data)
-            self.warm_up(warmup, lock_focus)
+            self.warm_up(settle if warmup is None else warmup, lock_focus)
         except BaseException:
             self.close()
             raise
@@ -145,6 +146,7 @@ class BoardCamera:
         start = time.monotonic()
         burst = deque(maxlen=7)
         reason = 'Camera did not settle.'
+        print(f'  Waiting {self.settle:g} s for the camera to focus; keep the board clear...')
         while time.monotonic() - start < self.settle + 10:
             ok, frame = self.cap.read()
             if not ok:
@@ -168,7 +170,6 @@ class BoardCamera:
             answer = read(f'Before drawing {symbol}, clear the view and press Enter for the reference (or quit): ')
             if answer.strip().lower() == 'quit':
                 raise KeyboardInterrupt
-            write('Capturing several frames; keep the board clear while the camera settles...')
             try:
                 reference = self.capture()
             except UncertainMove as error:
@@ -228,7 +229,8 @@ def main():
     parser.add_argument('--camera-index', type=int, default=0)
     parser.add_argument('--calibration', default='board-camera.json')
     parser.add_argument('--calibrate', action='store_true')
-    parser.add_argument('--settle', type=float, default=2.5, help='seconds to let autofocus settle before each photo')
+    parser.add_argument('--settle', type=float, default=6.0,
+                        help='seconds autofocus gets when the camera opens and before every photo (default 6)')
     parser.add_argument('--lock-focus', action='store_true', help='lock focus after warm-up, if the camera allows it')
     args = parser.parse_args()
     camera = BoardCamera(args.camera_index, None if args.calibrate else args.calibration,
