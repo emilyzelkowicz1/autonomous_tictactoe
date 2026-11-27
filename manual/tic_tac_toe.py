@@ -3,6 +3,7 @@
 import argparse
 from functools import lru_cache
 import math
+from pathlib import Path
 import sys
 import threading
 
@@ -263,7 +264,9 @@ def main():
     parser.add_argument("--kind", choices=("auto", "action", "sequence"), default="auto",
                         help="type of saved robot movement; auto runs the action with that name, "
                              "or the sequence if there is no such action (default: auto)")
-    parser.add_argument("--camera", action="store_true", help="detect human moves with a calibrated USB camera")
+    parser.add_argument("--camera", action="store_true",
+                        help="require the camera (it is used automatically whenever --calibration exists)")
+    parser.add_argument("--no-camera", action="store_true", help="type each move instead of using the camera")
     parser.add_argument("--camera-index", type=int, default=0)
     parser.add_argument("--calibration", default="board-camera.json")
     parser.add_argument("--settle", type=float, default=2.5, help="seconds to let autofocus settle before each photo")
@@ -277,9 +280,17 @@ def main():
         parser.error("--timeout must be a finite positive number")
     camera = None
     try:
-        if args.camera:
+        use_camera = not args.no_camera and (args.camera or Path(args.calibration).exists())
+        if args.camera and not args.no_camera and not Path(args.calibration).exists():
+            raise RuntimeError(f"camera calibration {args.calibration} not found; "
+                               "run python3 manual/board_camera.py --calibrate first")
+        if use_camera:
             from board_camera import BoardCamera
+            print(f"Camera mode: your moves are read by camera {args.camera_index} using {args.calibration}.")
             camera = BoardCamera(args.camera_index, args.calibration, settle=args.settle, lock_focus=args.lock_focus)
+        else:
+            print("Typed mode: you will enter each move's box (no camera"
+                  + (" calibration found" if not args.no_camera else "") + ").")
         play(SimulatedArm() if args.simulate else KinovaArm(args), camera=camera)
         return 0
     except (KeyboardInterrupt, EOFError):
