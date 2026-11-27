@@ -94,24 +94,19 @@ def detect_move(before, after, board):
     for i, cell in enumerate(CELLS):
         if float(np.mean(blocked[cell_region(i)])) > .25:
             raise UncertainMove(f'Something dark is covering box {cell} (hand, arm or object). Clear the view.')
-    changed = added | removed
-    candidates = []
-    for i, cell in enumerate(CELLS):
-        region = cell_region(i)
-        fraction = float(np.mean(changed[region]))
-        ink = float(np.mean(added[region]))
-        erased = float(np.mean(removed[region]))
-        if erased > .008:
-            raise UncertainMove('Existing ink moved or disappeared. Check alignment and occlusion.')
-        if fraction > .005:
-            if board[i]:
-                raise UncertainMove(f'Occupied box {cell} changed. Check the board and camera.')
-            if ink < .005 or ink > .22:
-                raise UncertainMove('Change is too faint or too large. Clear hands and shadows.')
-            candidates.append(cell)
-    if len(candidates) != 1:
-        raise UncertainMove(f'Expected one changed empty box; detected {len(candidates)}.')
-    return candidates[0]
+    # The move is the empty box with the most new ink. The player confirms it, so no
+    # minimum amount is required; only "nothing changed" and near-ties are refused.
+    ink = {cell: float(np.mean(added[cell_region(i)])) for i, cell in enumerate(CELLS) if not board[i]}
+    if not ink:
+        raise UncertainMove('There are no empty boxes left.')
+    ranked = sorted(ink, key=ink.get, reverse=True)
+    best = ranked[0]
+    if ink[best] == 0:
+        raise UncertainMove('No new ink was seen in any empty box. Check the mark is inside a box and the view is clear.')
+    if len(ranked) > 1 and ink[ranked[1]] >= .8 * ink[best]:
+        raise UncertainMove(f'Boxes {best} and {ranked[1]} changed about equally; '
+                            'make sure only one mark was drawn and nothing else moved.')
+    return best
 
 
 def save_debug(before, after, folder='camera-debug'):
@@ -322,13 +317,17 @@ class BoardCamera:
                 write(f'No move accepted: {error} Retry the picture, or enter done to end the round.')
                 if 'after' in locals() and after is not None and after.shape == reference.shape:
                     rows, threshold = change_report(reference, after)
-                    write(f'  Changed area per square (a move needs about 0.5% or more; ink threshold {threshold:.0f}):')
+                    write(f'  Changed area per square (ink threshold {threshold:.0f}):')
                     for row in rows:
                         write('    ' + row)
                     write(f'  Saved {save_debug(reference, after)}-before/after/changes.png (new ink in red).')
                 after = None
                 continue
-            answer = read(f'Detected {symbol} in {cell}. Is that correct? (yes/no): ').strip().lower()
+            rows, _ = change_report(reference, after)
+            write('  Changed area per square:')
+            for row in rows:
+                write('    ' + row)
+            answer = read(f'Detected {symbol} in {cell} (the empty box that changed most). Is that correct? (yes/no): ').strip().lower()
             if answer in ('yes', 'y'):
                 return cell
             write('Detection rejected. The reference stays unchanged; clear the view and retry.')
