@@ -156,6 +156,24 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(reference.shape, (600, 600, 3))
         self.assertTrue(any('Do not draw O yet' in m for m in messages))
 
+    def calibrated(self, resolution):
+        obj = camera.BoardCamera.__new__(camera.BoardCamera)
+        obj.data = {'corners': [[100, 50], [500, 60], [520, 340], [90, 350]], 'resolution': resolution}
+        obj.points = camera.validate_calibration(obj.data)
+        obj.scaled = {}
+        return obj
+
+    def test_same_shape_other_size_scales_corners(self):
+        obj = self.calibrated([640, 360])
+        corners = obj.corners_for(np.zeros((720, 1280, 3), np.uint8))
+        np.testing.assert_allclose(corners, np.float32(obj.data['corners']) * 2)
+        np.testing.assert_allclose(obj.corners_for(np.zeros((360, 640, 3), np.uint8)), obj.data['corners'])
+
+    def test_different_shape_asks_to_recalibrate(self):
+        obj = self.calibrated([640, 480])
+        with self.assertRaisesRegex(RuntimeError, '1280x720.*640x480'):
+            obj.corners_for(np.zeros((720, 1280, 3), np.uint8))
+
     def test_invalid_calibration(self):
         with self.assertRaises(ValueError):
             camera.validate_calibration({'corners': [[0, 0]] * 4, 'resolution': [640, 480]})

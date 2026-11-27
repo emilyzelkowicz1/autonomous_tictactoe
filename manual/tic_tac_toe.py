@@ -273,6 +273,7 @@ def main():
                         help="seconds autofocus gets when the camera opens and before every photo (default 6)")
     parser.add_argument("--lock-focus", action="store_true", help="lock camera focus after warm-up, if supported")
     parser.add_argument("--burst", type=int, default=15, help="camera frames averaged into each photo (default 15)")
+    parser.add_argument("--focus", type=int, help="fixed manual camera focus value; turns autofocus off")
     parser.add_argument("--ip", default="192.168.1.10")
     parser.add_argument("-u", "--username", default="admin")
     parser.add_argument("-p", "--password", default="admin")
@@ -290,7 +291,7 @@ def main():
             from board_camera import BoardCamera
             print(f"Camera mode: your moves are read by camera {args.camera_index} using {args.calibration}.")
             camera = BoardCamera(args.camera_index, args.calibration, settle=args.settle,
-                                 lock_focus=args.lock_focus, burst=args.burst)
+                                 lock_focus=args.lock_focus, burst=args.burst, focus=args.focus)
         else:
             print("Typed mode: you will enter each move's box (no camera"
                   + (" calibration found" if not args.no_camera else "") + ").")

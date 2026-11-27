@@ -5,6 +5,9 @@ required before accepting a move. Keep camera, board, lighting and arm pose fixe
 """
 import argparse
 import json
+import shutil
+import subprocess
+import sys
 import time
 from collections import deque
 from pathlib import Path
@@ -158,18 +161,29 @@ def validate_calibration(data):
     return points
 
 
+FOCUS_HELP = ('On Linux, install the camera tool (sudo apt install v4l-utils), then list the focus '
+              'controls with: v4l2-ctl -d /dev/video{index} --list-ctrls')
+
+
 class BoardCamera:
     """Only the calibrated board area is used: anything moving outside it is ignored."""
 
     def __init__(self, index=0, calibration=None, settle=6.0, warmup=None, lock_focus=False,
-                 burst=15, resolution=(1280, 720)):
-        """`settle`: seconds autofocus gets before every photo; also the warm-up unless `warmup` is given."""
-        self.cap = cv2.VideoCapture(index)
+                 burst=15, resolution=(1280, 720), focus=None):
+        """`settle`: seconds autofocus gets before every photo; also the warm-up unless `warmup` is given.
+        `focus`: a fixed manual focus value (turns autofocus off)."""
+        self.index = index
+        # On Linux, the V4L2 backend is the one that can change focus and resolution.
+        self.cap = cv2.VideoCapture(index, cv2.CAP_V4L2) if sys.platform.startswith('linux') else cv2.VideoCapture(index)
+        if not self.cap.isOpened():
+            self.cap.release()
+            self.cap = cv2.VideoCapture(index)
         if not self.cap.isOpened():
             self.cap.release()
             raise RuntimeError(f'Cannot open camera {index}. Check USB connection and camera permissions.')
         self.settle = settle
         self.burst = max(7, burst)
+        self.scaled = {}
         try:
             self.data = json.loads(Path(calibration).read_text()) if calibration else None
             if self.data:
@@ -177,12 +191,63 @@ class BoardCamera:
             # Ask for the calibrated resolution (or a high one when calibrating): more
             # pixels on the board make thin pen lines darker and easier to detect.
             width, height = self.data['resolution'] if self.data else resolution
+            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))  # needed for HD on many webcams
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-            self.warm_up(settle if warmup is None else warmup, lock_focus)
+            if focus is not None:
+                self.set_manual_focus(focus)
+            self.warm_up(settle if warmup is None else warmup, lock_focus and focus is None)
+            ok, frame = self.cap.read()
+            if not ok:
+                raise RuntimeError('Camera capture failed after warm-up.')
+            size = f'{frame.shape[1]}x{frame.shape[0]}'
+            if self.data:
+                print(f'Camera delivers {size}; calibrated at {self.data["resolution"][0]}x{self.data["resolution"][1]}.')
+                self.corners_for(frame)  # fails now, not mid-game, if the shapes cannot match
+            else:
+                print(f'Camera delivers {size}.')
         except BaseException:
             self.close()
             raise
+
+    def corners_for(self, frame):
+        """Calibrated corners in this frame's pixels, scaled if the camera picked another size
+        with the same shape (same field of view)."""
+        height, width = frame.shape[:2]
+        if (width, height) not in self.scaled:
+            cw, ch = self.data['resolution']
+            if abs(width / height - cw / ch) > .01:
+                raise RuntimeError(f'Camera now delivers {width}x{height} but was calibrated at {cw}x{ch}, '
+                                   'a different shape. Recalibrate with board_camera.py --calibrate.')
+            if (width, height) != (cw, ch):
+                print(f'  Note: camera delivers {width}x{height}; scaling the {cw}x{ch} calibration to match.')
+            self.scaled[(width, height)] = (self.points * np.float32([width / cw, height / ch])).astype(np.float32)
+        return self.scaled[(width, height)]
+
+    def v4l2(self, *controls):
+        """Set camera controls with v4l2-ctl; returns True if it succeeded."""
+        if not shutil.which('v4l2-ctl'):
+            return False
+        result = subprocess.run(['v4l2-ctl', '-d', f'/dev/video{self.index}', *[f'--set-ctrl={c}' for c in controls]],
+                                capture_output=True, text=True)
+        return result.returncode == 0
+
+    def autofocus_off(self):
+        """Turn autofocus off, keeping the current focus position. Returns how, or None."""
+        if self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0) and self.cap.get(cv2.CAP_PROP_AUTOFOCUS) == 0:
+            return 'OpenCV'
+        # Linux camera controls: the name differs between kernel versions.
+        for control in ('focus_automatic_continuous=0', 'focus_auto=0'):
+            if self.v4l2(control):
+                return 'v4l2-ctl'
+        return None
+
+    def set_manual_focus(self, value):
+        how = self.autofocus_off()
+        if how and (self.cap.set(cv2.CAP_PROP_FOCUS, value) or self.v4l2(f'focus_absolute={value}')):
+            print(f'Manual focus set to {value} (autofocus off via {how}).')
+        else:
+            print(f'Could not set manual focus {value}. ' + FOCUS_HELP.format(index=self.index))
 
     def warm_up(self, seconds, lock_focus):
         """Give autofocus and exposure time to settle on the board after opening."""
@@ -194,11 +259,11 @@ class BoardCamera:
                 raise RuntimeError('Camera capture failed during warm-up.')
         if lock_focus:
             # Keep the focus autofocus just found, so hands near the board cannot make it hunt.
-            # Not every camera supports this; unsupported cameras simply keep autofocus.
-            if self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0):
-                print('Autofocus locked at the current focus.')
+            how = self.autofocus_off()
+            if how:
+                print(f'Autofocus locked at the current focus (via {how}).')
             else:
-                print('This camera does not allow locking focus; autofocus stays on.')
+                print('Could not lock focus; autofocus stays on. ' + FOCUS_HELP.format(index=self.index))
 
     def close(self):
         self.cap.release()
@@ -221,12 +286,10 @@ class BoardCamera:
             ok, frame = self.cap.read()
             if not ok:
                 raise RuntimeError('Camera capture failed. No robot move will be selected.')
-            height, width = frame.shape[:2]
-            if [width, height] != self.data['resolution']:
-                raise RuntimeError('Camera resolution changed. Recalibrate before playing.')
             if time.monotonic() - start < self.settle:
                 continue
-            matrix = cv2.getPerspectiveTransform(self.points, np.float32([[0, 0], [599, 0], [599, 599], [0, 599]]))
+            corners = self.corners_for(frame)
+            matrix = cv2.getPerspectiveTransform(corners, np.float32([[0, 0], [599, 0], [599, 599], [0, 599]]))
             burst.append(cv2.warpPerspective(frame, matrix, (SIZE, SIZE)))
             if len(burst) == self.burst:
                 try:
@@ -312,12 +375,14 @@ def main():
                         help='seconds autofocus gets when the camera opens and before every photo (default 6)')
     parser.add_argument('--lock-focus', action='store_true', help='lock focus after warm-up, if the camera allows it')
     parser.add_argument('--burst', type=int, default=15, help='frames averaged into each photo (default 15)')
+    parser.add_argument('--focus', type=int, help='fixed manual focus value; turns autofocus off')
     parser.add_argument('--resolution', default='1280x720',
                         help='camera resolution to request when calibrating (default 1280x720)')
     args = parser.parse_args()
     resolution = tuple(int(v) for v in args.resolution.lower().split('x'))
     camera = BoardCamera(args.camera_index, None if args.calibrate else args.calibration,
-                         settle=args.settle, lock_focus=args.lock_focus, burst=args.burst, resolution=resolution)
+                         settle=args.settle, lock_focus=args.lock_focus, burst=args.burst, resolution=resolution,
+                         focus=args.focus)
     try:
         if args.calibrate:
             calibrate(camera, args.calibration)
