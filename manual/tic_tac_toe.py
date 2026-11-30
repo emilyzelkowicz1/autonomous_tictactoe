@@ -1,5 +1,3 @@
-"""Minimax tic-tac-toe using local Kinova movement recordings. The person chooses X or O; X goes first."""
-
 import argparse
 from functools import lru_cache
 import math
@@ -26,16 +24,16 @@ class SimulatedArm:
 
 
 class KinovaArm:
-    """Open a fresh session per movement so human turns cannot expire it."""
 
     def __init__(self, args):
         self.args = args
 
     def catalog(self, base):
-        """Saved movements as (kind, item) pairs, actions first when --kind is auto."""
+        
         from kortex_api.autogen.messages import Base_pb2
         kinds = ("action", "sequence") if self.args.kind == "auto" else (self.args.kind,)
         items = []
+
         for kind in kinds:
             if kind == "action":
                 items += [("action", a) for a in base.ReadAllActions(Base_pb2.RequestedActionType()).action_list]
@@ -43,9 +41,10 @@ class KinovaArm:
                 items += [("sequence", q) for q in base.ReadAllSequences().sequence_list]
         return items
 
+
     @staticmethod
     def resolve(items, name):
-        """The one saved movement to run for `name`: an action if there is one, else a sequence."""
+        
         for kind in ("action", "sequence"):
             matches = [item for k, item in items if k == kind and item.name == name]
             if len(matches) > 1:
@@ -57,6 +56,8 @@ class KinovaArm:
     def connect(self):
         from utilities import DeviceConnection
         return DeviceConnection.createTcpConnection(self.args)
+
+
 
     def validate(self, names):
         from kortex_api.autogen.client_stubs.BaseClientRpc import BaseClient
@@ -76,9 +77,11 @@ class KinovaArm:
         from kortex_api.autogen.client_stubs.BaseClientRpc import BaseClient
         from kortex_api.autogen.messages import Base_pb2
         from run_sequence import run_sequence
+
         with self.connect() as router:
             base = BaseClient(router)
             kind, item = self.resolve(self.catalog(base), name)
+
             if kind == "sequence":
                 if not run_sequence(base, item, self.args.timeout):
                     raise RuntimeError(f"Movement {name!r} did not complete")
@@ -86,8 +89,7 @@ class KinovaArm:
             done = threading.Event()
             result = []
 
-            # A multi-position action is checked first (PREPROCESS events), then played
-            # through all its positions; only ACTION_END means the whole action is finished.
+
             finished = {Base_pb2.ACTION_END, Base_pb2.ACTION_ABORT}
             if hasattr(Base_pb2, "ACTION_PREPROCESS_ABORT"):
                 finished.add(Base_pb2.ACTION_PREPROCESS_ABORT)
@@ -100,7 +102,9 @@ class KinovaArm:
                     result.append(notification)
                     done.set()
 
+
             handle = base.OnNotificationActionTopic(on_notification, Base_pb2.NotificationOptions())
+
             try:
                 print(f"Running {name} ...")
                 base.ExecuteActionFromReference(item.handle)
@@ -116,7 +120,7 @@ class KinovaArm:
 
 
 def abort_reason(notification):
-    """The arm's stated reason for stopping an action, when it gives one."""
+    
     try:
         from kortex_api.autogen.messages import Errors_pb2
         if notification.abort_details:
@@ -135,10 +139,9 @@ def ask_yes_no(prompt, read=input, write=print):
             return False
         write("Please enter yes or no.")
 
-
-LINES = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7),
-         (2, 5, 8), (0, 4, 8), (2, 4, 6))
+LINES = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6))
 MOVE_ORDER = (4, 0, 2, 6, 8, 1, 3, 5, 7)
+
 
 
 def outcome(board):
@@ -150,11 +153,14 @@ def outcome(board):
 
 @lru_cache(maxsize=None)
 def minimax(board, turn):
+
     result = outcome(board)
+
     if result is not None:
         remaining = board.count("")
         return (1 + remaining) if result == "X" else (-1 - remaining) if result == "O" else 0
     scores = []
+
     for i in MOVE_ORDER:
         if not board[i]:
             child = board[:i] + (turn,) + board[i + 1:]
@@ -163,23 +169,20 @@ def minimax(board, turn):
 
 
 def choose_move(board, player):
-    """Return an empty cell for `player`, preferring faster wins and a central opening.
 
-    Scores are from X's point of view, so X takes the highest and O the lowest.
-    """
     board = tuple(board)
+
     if outcome(board) is not None:
         raise ValueError("The round has already ended")
     other = "O" if player == "X" else "X"
     pick = max if player == "X" else min
-    i = pick((i for i in MOVE_ORDER if not board[i]),
-             key=lambda i: minimax(board[:i] + (player,) + board[i + 1:], other))
+    i = pick((i for i in MOVE_ORDER if not board[i]), key=lambda i: minimax(board[:i] + (player,) + board[i + 1:], other))
     return CELLS[i]
 
 
 def choose_x(board):
-    return choose_move(board, "X")
 
+    return choose_move(board, "X")
 
 def show_board(board, write):
     for row in range(3):
@@ -195,25 +198,29 @@ def ask_symbol(read=input, write=print):
 
 
 def human_turn(board, human, camera, read, write):
-    """Get the box where the person drew their mark; returns a cell or 'done'."""
+    
     reference = camera.baseline(read, write, human) if camera else None
     write(f"Once the arm has stopped, draw {human} in an empty box, then move clear.")
+
     while True:
         cell = (camera.human_move(reference, board, read, write, human) if camera else
                 read(f"Where did you draw {human}? Enter row/column, or 'done' to end: ").strip().lower())
         if cell == "done":
             return cell
+
         if cell not in CELLS:
             write("Enter a row and column from 1 to 3, such as 11 or 23.")
             continue
+
         if board[CELLS.index(cell)]:
             write(f"That box is occupied. Enter the empty box where you drew {human}.")
             continue
+
         return cell
 
 
 def play(arm, read=input, write=print, camera=None, robot_eraser=True):
-    """The person picks X or O, X moves first; the robot plays the other symbol."""
+  
     validated = set()
     while ask_yes_no("Do you want to play a round of tic tac toe? (yes/no): ", read, write):
         human = ask_symbol(read, write)
@@ -227,8 +234,11 @@ def play(arm, read=input, write=print, camera=None, robot_eraser=True):
         arm.run("getMarker")
         arm.run("drawBoard")
         board = [""] * 9
+
         write(f"You are {human}, I am {robot}. X goes first. Boxes: 11 12 13 / 21 22 23 / 31 32 33.")
         turn = "X"
+
+
         while outcome(board) is None:
             if turn == robot:
                 cell = choose_move(board, robot)
@@ -236,6 +246,7 @@ def play(arm, read=input, write=print, camera=None, robot_eraser=True):
                 arm.run(f"draw{robot.lower()}{cell}")
                 board[CELLS.index(cell)] = robot
                 show_board(board, write)
+
             else:
                 cell = human_turn(board, human, camera, read, write)
                 if cell == "done":
@@ -243,40 +254,43 @@ def play(arm, read=input, write=print, camera=None, robot_eraser=True):
                     break
                 board[CELLS.index(cell)] = human
                 show_board(board, write)
+
+
                 if outcome(board) is None:
                     while not ask_yes_no(f"Are you clear of the workspace for my next {robot}? (yes/no): ", read, write):
                         write("Waiting for the workspace to be clear.")
+
             turn = "O" if turn == "X" else "X"
         result = outcome(board)
+
         if result:
             write("The round is a draw." if result == "draw" else
                   f"{result} wins! " + ("I win." if result == robot else "You win."))
-        # Do not move back into the board area until the human is clear.
+    
         cleanup = TOOLS[2:] if robot_eraser else ("markerDown",)
         prompt = "put the marker away and erase" if robot_eraser else "put the marker away"
+
+
         while not ask_yes_no(f"Ready to {prompt}? Clear the workspace (yes/no): ", read, write):
             write("Waiting for the workspace to be clear.")
         for name in cleanup:
             arm.run(name)
         if not robot_eraser:
             write("Marker returned. Erase the board by hand before starting another round.")
+            
     write("Goodbye!")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--simulate", action="store_true", help="print movements without connecting to a robot")
-    parser.add_argument("--kind", choices=("local", "auto", "action", "sequence"), default="local",
-                        help="local uses the JSON exports. Other modes look up movements on the arm.")
-    parser.add_argument("--robot-eraser", action="store_true",
-                        help="use taught eraser movements after markerDown (local default: erase by hand)")
-    parser.add_argument("--camera", action="store_true",
-                        help="require the camera (it is used automatically whenever --calibration exists)")
+    parser.add_argument("--kind", choices=("local", "auto", "action", "sequence"), default="local", help="local uses the JSON exports. Other modes look up movements on the arm.")
+    parser.add_argument("--robot-eraser", action="store_true", help="use taught eraser movements after markerDown (local default: erase by hand)")
+    parser.add_argument("--camera", action="store_true", help="require the camera (it is used automatically whenever --calibration exists)")
     parser.add_argument("--no-camera", action="store_true", help="type each move instead of using the camera")
     parser.add_argument("--camera-index", type=int, default=0)
     parser.add_argument("--calibration", default="board-camera.json")
-    parser.add_argument("--settle", type=float, default=6.0,
-                        help="seconds autofocus gets when the camera opens and before every photo (default 6)")
+    parser.add_argument("--settle", type=float, default=6.0, help="seconds autofocus gets when the camera opens and before every photo (default 6)")
     parser.add_argument("--lock-focus", action="store_true", help="lock camera focus after warm-up, if supported")
     parser.add_argument("--burst", type=int, default=15, help="camera frames averaged into each photo (default 15)")
     parser.add_argument("--focus", type=int, help="fixed manual camera focus value; turns autofocus off")
@@ -285,14 +299,15 @@ def main():
     parser.add_argument("-p", "--password", default="admin")
     parser.add_argument("--timeout", type=float, default=300)
     args = parser.parse_args()
+
+
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be a finite positive number")
     camera = None
     try:
         use_camera = not args.no_camera and (args.camera or Path(args.calibration).exists())
         if args.camera and not args.no_camera and not Path(args.calibration).exists():
-            raise RuntimeError(f"camera calibration {args.calibration} not found; "
-                               "run python3 manual/board_camera.py --calibrate first")
+            raise RuntimeError(f"camera calibration {args.calibration} not found; " "run python3 manual/board_camera.py --calibrate first")
         if use_camera:
             from board_camera import BoardCamera
             print(f"Camera mode: your moves are read by camera {args.camera_index} using {args.calibration}.")
@@ -311,6 +326,8 @@ def main():
             arm = LocalArm(args)
             if not all(arm.catalog.get(f"drawo{cell}") for cell in CELLS):
                 print("This recording supports the robot playing X. Choose O for yourself.")
+
+
         else:
             arm = KinovaArm(args)
         play(arm, camera=camera, robot_eraser=args.robot_eraser or args.kind != "local")

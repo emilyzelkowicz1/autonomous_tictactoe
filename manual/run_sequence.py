@@ -1,5 +1,3 @@
-"""Inspect or replay a movement from the local Kinova JSON exports."""
-
 import argparse
 import json
 import math
@@ -13,7 +11,7 @@ else:
 
 
 def sequence_event_name(notification):
-    """Return the sequence event enum name without depending on its field name."""
+    
     for field, value in notification.ListFields():
         if field.enum_type is not None:
             enum_value = field.enum_type.values_by_number.get(value)
@@ -31,17 +29,11 @@ def run_sequence(base, sequence, timeout):
         event_name = sequence_event_name(notification)
         print("Sequence event: {}".format(event_name))
 
-        # Kortex versions use slightly different enum prefixes.  Matching the
-        # meaningful suffix keeps this compatible with those versions.
-        # A sequence is made of tasks, each reporting SEQUENCE_TASK_COMPLETED. Only the
-        # sequence-level event means the whole sequence has finished.
         if ("COMPLETED" in event_name or "ABORTED" in event_name) and "TASK" not in event_name:
             result["event"] = event_name
             finished.set()
 
-    notification_handle = base.OnNotificationSequenceInfoTopic(
-        on_sequence_notification, Base_pb2.NotificationOptions()
-    )
+    notification_handle = base.OnNotificationSequenceInfoTopic(on_sequence_notification, Base_pb2.NotificationOptions())
     try:
         print("Playing sequence {!r} ...".format(sequence.name))
         base.PlaySequence(sequence.handle)
@@ -66,6 +58,7 @@ def run_sequence(base, sequence, timeout):
         base.Unsubscribe(notification_handle)
 
 
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sequence", nargs="?", default="Test", help="local movement name")
@@ -77,6 +70,7 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="print each recorded target offline")
     parser.add_argument("-y", "--yes", action="store_true", help="skip the movement confirmation")
     args = parser.parse_args()
+
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be a finite positive number")
     try:
@@ -95,6 +89,7 @@ def main():
             return 0
         arm = LocalArm(args, catalog)
         arm.validate([name])
+        
         if not args.yes:
             answer = input(f"Clear the workspace for {name}, keep the E-stop ready, then type YES: ")
             if answer.strip() != "YES":
