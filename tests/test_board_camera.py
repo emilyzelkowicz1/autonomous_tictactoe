@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import tempfile
 import unittest
 
 try:
@@ -32,42 +33,73 @@ class VisionTests(unittest.TestCase):
             self.mark(after, i)
             self.assertEqual(camera.detect_move(before, after, [''] * 9), cell)
 
-    def test_reject_no_move_multiple_moves_and_occupied(self):
+    def test_unclear_photos_still_get_a_suggestion_with_a_note(self):
         before = self.blank()
         after = before.copy()
-        with self.assertRaises(camera.UncertainMove):
-            camera.detect_move(before, after, [''] * 9)
-        self.mark(after, 0)
-        with self.assertRaises(camera.UncertainMove):
-            camera.detect_move(before, after, ['X'] + [''] * 8)
-        self.mark(after, 8)
-        with self.assertRaises(camera.UncertainMove):
-            camera.detect_move(before, after, [''] * 9)
+        cell, notes = camera.suggest_move(before, after, [''] * 9)  # nothing drawn
+        self.assertIn(cell, camera.CELLS)
+        self.assertTrue(any('best guess' in n for n in notes))
+        self.mark(after, 0)  # change only in an occupied box
+        cell, notes = camera.suggest_move(before, after, ['X'] + [''] * 8)
+        self.assertNotEqual(cell, '11')
+        self.assertTrue(notes)
+        self.mark(after, 8)  # two equal marks
+        cell, notes = camera.suggest_move(before, after, [''] * 9)
+        self.assertIn(cell, ('11', '33'))
+        self.assertTrue(any('almost as much' in n for n in notes))
 
-    def test_reject_hand_shadow_and_exposure(self):
+    def test_thick_dark_o_is_suggested_not_called_a_dark_spot(self):
+        # A heavy marker O that darkens far more than a quarter of its box.
+        before = self.blank()
+        after = before.copy()
+        cv2.circle(after, (500, 100), 55, (25, 25, 25), 40)
+        self.assertEqual(camera.suggest_move(before, after, [''] * 9), ('13', []))
+
+    def test_hand_or_lighting_change_still_suggests_with_a_note(self):
         before = self.blank()
         after = before.copy()
         cv2.rectangle(after, (30, 30), (170, 170), (20, 20, 20), -1)
-        with self.assertRaises(camera.UncertainMove):
-            camera.detect_move(before, after, [''] * 9)
-        with self.assertRaises(camera.UncertainMove):
-            camera.detect_move(before, np.maximum(before.astype(int) - 50, 0).astype('uint8'), [''] * 9)
+        self.assertEqual(camera.detect_move(before, after, [''] * 9), '11')
+        darker = np.maximum(before.astype(int) - 50, 0).astype('uint8')
+        _, notes = camera.suggest_move(before, darker, [''] * 9)
+        self.assertTrue(any('lighting' in n for n in notes))
 
-    def test_reject_shifted_existing_ink(self):
+    def test_shifted_existing_ink_does_not_crash(self):
         before = self.blank()
         self.mark(before, 4)
         after = cv2.warpAffine(before, np.float32([[1, 0, 12], [0, 1, 0]]), (600, 600))
-        with self.assertRaises(camera.UncertainMove):
-            camera.detect_move(before, after, ['', '', '', '', 'X', '', '', '', ''])
+        self.assertIn(camera.detect_move(before, after, ['', '', '', '', 'X', '', '', '', '']), camera.CELLS)
 
-    def test_confirmation_required_and_reference_retained(self):
+    def player(self, after, answers):
         reference = self.blank()
-        after = reference.copy()
-        self.mark(after, 0)
         obj = camera.BoardCamera.__new__(camera.BoardCamera)
         obj.capture = lambda: after
-        answers = iter(['', 'no', '', 'yes'])
-        self.assertEqual(obj.human_move(reference, [''] * 9, lambda _: next(answers), lambda _: None), '11')
+        answers = iter(answers)
+        with tempfile.TemporaryDirectory() as folder:
+            obj.debug_dir = folder
+            return obj.human_move(reference, [''] * 9, lambda _: next(answers), lambda _: None)
+
+    def test_player_confirms_first_guess(self):
+        after = self.blank()
+        self.mark(after, 0)
+        self.assertEqual(self.player(after, ['', 'yes']), '11')
+
+    def test_no_moves_on_to_the_next_most_changed_box(self):
+        after = self.blank()
+        self.mark(after, 0)                                   # strongest change: 11
+        cv2.circle(after, (300, 300), 25, (0, 0, 0), 3)       # weaker change: 22
+        cv2.circle(after, (500, 500), 15, (0, 0, 0), 2)       # weakest change: 33
+        ranked, _ = camera.ranked_moves(self.blank(), after, [''] * 9)
+        self.assertEqual(ranked[:3], ['11', '22', '33'])
+        self.assertEqual(self.player(after, ['', 'no', 'yes']), '22')
+        self.assertEqual(self.player(after, ['', 'no', 'no', 'yes']), '33')
+
+    def test_after_three_wrong_guesses_the_player_types_the_box(self):
+        after = self.blank()
+        self.mark(after, 0)
+        self.assertEqual(self.player(after, ['', 'no', 'no', 'no', '44', '32']), '32')  # 44 is not a box
+        # Enter instead takes a new photo, which starts the guesses again.
+        self.assertEqual(self.player(after, ['', 'no', 'no', 'no', '', '', 'yes']), '11')
 
     def test_mild_focus_change_with_new_o(self):
         before = self.blank()
@@ -97,14 +129,13 @@ class VisionTests(unittest.TestCase):
             before, after = self.whiteboard_view(seed=1), self.whiteboard_view(i, seed=2)
             self.assertEqual(camera.detect_move(before, after, [''] * 9), cell)
 
-    def test_soft_shadow_over_one_square_is_not_a_move(self):
+    def test_soft_shadow_does_not_beat_the_real_mark(self):
         before = self.whiteboard_view(seed=1)
-        after = before.astype(np.float32)
+        after = self.whiteboard_view(8, seed=2).astype(np.float32)
         yy, xx = np.mgrid[0:600, 0:600]
         after -= 18 * np.exp(-((xx - 100) ** 2 + (yy - 100) ** 2) / (2 * 60 ** 2))[..., None]
         after = np.clip(after, 0, 255).astype(np.uint8)
-        with self.assertRaises(camera.UncertainMove):
-            camera.detect_move(before, after, [''] * 9)
+        self.assertEqual(camera.detect_move(before, after, [''] * 9), '33')
 
     def test_failed_detection_reports_each_square(self):
         before, after = self.whiteboard_view(seed=1), self.whiteboard_view(4, seed=2)

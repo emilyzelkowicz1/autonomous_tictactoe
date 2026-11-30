@@ -81,32 +81,43 @@ def change_report(before, after):
     return rows, threshold
 
 
-def detect_move(before, after, board):
-    """Return one newly marked empty cell or reject an ambiguous image pair."""
+def ranked_moves(before, after, board):
+    """Empty boxes from most to least changed, plus notes. Never refuses.
+
+    The score counts thin new ink and solid darkening, so a thick marker O that fills
+    much of its box still counts. Anything unusual is returned as a note for the
+    player, who confirms the suggestions in this order. Returns (cells, notes).
+    """
     if before.shape != after.shape or before.shape[:2] != (SIZE, SIZE):
         raise UncertainMove('Camera image dimensions changed; recalibrate.')
     if len(board) != 9:
         raise ValueError('Expected nine board cells')
-    added, removed, exposure, _ = cell_changes(before, after)
+    empty = [i for i in range(9) if not board[i]]
+    if not empty:
+        raise ValueError('There are no empty boxes left')
+    added, _, exposure, _ = cell_changes(before, after)
+    dark = covered(before, after, exposure)
+    score = {CELLS[i]: float(np.mean(added[cell_region(i)])) + float(np.mean(dark[cell_region(i)])) for i in empty}
+    ranked = sorted(score, key=score.get, reverse=True)
+    best, notes = ranked[0], []
+    if score[best] == 0:
+        notes.append('No clear change was seen; this is only a best guess.')
+    elif len(ranked) > 1 and score[ranked[1]] >= .8 * score[best]:
+        notes.append(f'Box {ranked[1]} changed almost as much as {best}.')
     if abs(exposure) > 20:
-        raise UncertainMove('Lighting changed too much. Restore the lighting and retry.')
-    blocked = covered(before, after, exposure)
-    for i, cell in enumerate(CELLS):
-        if float(np.mean(blocked[cell_region(i)])) > .25:
-            raise UncertainMove(f'Something dark is covering box {cell} (hand, arm or object). Clear the view.')
-    # The move is the empty box with the most new ink. The player confirms it, so no
-    # minimum amount is required; only "nothing changed" and near-ties are refused.
-    ink = {cell: float(np.mean(added[cell_region(i)])) for i, cell in enumerate(CELLS) if not board[i]}
-    if not ink:
-        raise UncertainMove('There are no empty boxes left.')
-    ranked = sorted(ink, key=ink.get, reverse=True)
-    best = ranked[0]
-    if ink[best] == 0:
-        raise UncertainMove('No new ink was seen in any empty box. Check the mark is inside a box and the view is clear.')
-    if len(ranked) > 1 and ink[ranked[1]] >= .8 * ink[best]:
-        raise UncertainMove(f'Boxes {best} and {ranked[1]} changed about equally; '
-                            'make sure only one mark was drawn and nothing else moved.')
-    return best
+        notes.append('The lighting changed a lot between the two photos.')
+    return ranked, notes
+
+
+def suggest_move(before, after, board):
+    """Best guess for the new mark and any notes: (cell, notes)."""
+    ranked, notes = ranked_moves(before, after, board)
+    return ranked[0], notes
+
+
+def detect_move(before, after, board):
+    """The suggested cell only (see suggest_move)."""
+    return suggest_move(before, after, board)[0]
 
 
 def save_debug(before, after, folder='camera-debug'):
@@ -306,31 +317,39 @@ class BoardCamera:
             write(f'Reference captured. Draw one {symbol} now, then move your hand clear.')
             return reference
 
-    def human_move(self, reference, board, read=input, write=print, symbol='O'):
+    def human_move(self, reference, board, read=input, write=print, symbol='O', guesses=3):
+        """Photograph the board and suggest boxes from most to least changed until the player
+        says yes. Only after `guesses` wrong suggestions does the player type the box."""
         while True:
             if read(f"After drawing {symbol} and moving clear, press Enter to photograph it (or 'done'): ").strip().lower() == 'done':
                 return 'done'
             try:
                 after = self.capture()
-                cell = detect_move(reference, after, board)
             except UncertainMove as error:
-                write(f'No move accepted: {error} Retry the picture, or enter done to end the round.')
-                if 'after' in locals() and after is not None and after.shape == reference.shape:
-                    rows, threshold = change_report(reference, after)
-                    write(f'  Changed area per square (ink threshold {threshold:.0f}):')
-                    for row in rows:
-                        write('    ' + row)
-                    write(f'  Saved {save_debug(reference, after)}-before/after/changes.png (new ink in red).')
-                after = None
+                write(f'Could not get a steady photo: {error} Press Enter to try again.')
                 continue
+            ranked, notes = ranked_moves(reference, after, board)
             rows, _ = change_report(reference, after)
             write('  Changed area per square:')
             for row in rows:
                 write('    ' + row)
-            answer = read(f'Detected {symbol} in {cell} (the empty box that changed most). Is that correct? (yes/no): ').strip().lower()
-            if answer in ('yes', 'y'):
-                return cell
-            write('Detection rejected. The reference stays unchanged; clear the view and retry.')
+            for note in notes:
+                write(f'  Note: {note}')
+            for attempt, cell in enumerate(ranked[:guesses], 1):
+                answer = read(f'Guess {attempt}: did you draw {symbol} in {cell}? (yes/no): ').strip().lower()
+                if answer in ('yes', 'y'):
+                    return cell
+                if answer in CELLS and not board[CELLS.index(answer)]:
+                    return answer  # a typed box is accepted at any point
+            write(f"  Saved {save_debug(reference, after, getattr(self, 'debug_dir', 'camera-debug'))}"
+                  '-before/after/changes.png to compare.')
+            while True:
+                answer = read(f'Type the box where you drew {symbol} (e.g. 23), or press Enter to take a new photo: ').strip().lower()
+                if not answer:
+                    break
+                if answer in CELLS and not board[CELLS.index(answer)]:
+                    return answer
+                write('That is not an empty box. Use 11 to 33 for an empty box.')
 
 
 def calibrate(camera, path):
