@@ -1,4 +1,4 @@
-"""Minimax tic-tac-toe using saved Kinova movements. The person chooses X or O; X goes first."""
+"""Minimax tic-tac-toe using local Kinova movement recordings. The person chooses X or O; X goes first."""
 
 import argparse
 from functools import lru_cache
@@ -11,9 +11,10 @@ CELLS = tuple(f"{row}{col}" for row in range(1, 4) for col in range(1, 4))
 TOOLS = ("getMarker", "drawBoard", "markerDown", "eraserUp", "eraseBoard", "eraserDown")
 
 
-def movements_for(robot):
+def movements_for(robot, robot_eraser=True):
     """Saved movements needed when the robot plays `robot` ("X" uses drawx11..., "O" drawo11...)."""
-    return (*TOOLS, *(f"draw{robot.lower()}{cell}" for cell in CELLS))
+    tools = TOOLS if robot_eraser else TOOLS[:3]
+    return (*tools, *(f"draw{robot.lower()}{cell}" for cell in CELLS))
 
 
 class SimulatedArm:
@@ -211,14 +212,14 @@ def human_turn(board, human, camera, read, write):
         return cell
 
 
-def play(arm, read=input, write=print, camera=None):
+def play(arm, read=input, write=print, camera=None, robot_eraser=True):
     """The person picks X or O, X moves first; the robot plays the other symbol."""
     validated = set()
     while ask_yes_no("Do you want to play a round of tic tac toe? (yes/no): ", read, write):
         human = ask_symbol(read, write)
         robot = "O" if human == "X" else "X"
         if robot not in validated:
-            arm.validate(movements_for(robot))
+            arm.validate(movements_for(robot, robot_eraser))
             validated.add(robot)
         write("Clear the board area before continuing; the arm will move.")
         if not ask_yes_no("Is the workspace clear and ready? (yes/no): ", read, write):
@@ -251,19 +252,24 @@ def play(arm, read=input, write=print, camera=None):
             write("The round is a draw." if result == "draw" else
                   f"{result} wins! " + ("I win." if result == robot else "You win."))
         # Do not move back into the board area until the human is clear.
-        while not ask_yes_no("Ready to put the marker away and erase? Clear the workspace (yes/no): ", read, write):
+        cleanup = TOOLS[2:] if robot_eraser else ("markerDown",)
+        prompt = "put the marker away and erase" if robot_eraser else "put the marker away"
+        while not ask_yes_no(f"Ready to {prompt}? Clear the workspace (yes/no): ", read, write):
             write("Waiting for the workspace to be clear.")
-        for name in ("markerDown", "eraserUp", "eraseBoard", "eraserDown"):
+        for name in cleanup:
             arm.run(name)
+        if not robot_eraser:
+            write("Marker returned. Erase the board by hand before starting another round.")
     write("Goodbye!")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--simulate", action="store_true", help="print movements without connecting to a robot")
-    parser.add_argument("--kind", choices=("auto", "action", "sequence"), default="auto",
-                        help="type of saved robot movement; auto runs the action with that name, "
-                             "or the sequence if there is no such action (default: auto)")
+    parser.add_argument("--kind", choices=("local", "auto", "action", "sequence"), default="local",
+                        help="local uses the JSON exports. Other modes look up movements on the arm.")
+    parser.add_argument("--robot-eraser", action="store_true",
+                        help="use taught eraser movements after markerDown (local default: erase by hand)")
     parser.add_argument("--camera", action="store_true",
                         help="require the camera (it is used automatically whenever --calibration exists)")
     parser.add_argument("--no-camera", action="store_true", help="type each move instead of using the camera")
@@ -295,13 +301,25 @@ def main():
         else:
             print("Typed mode: you will enter each move's box (no camera"
                   + (" calibration found" if not args.no_camera else "") + ").")
-        play(SimulatedArm() if args.simulate else KinovaArm(args), camera=camera)
+        if args.simulate:
+            arm = SimulatedArm()
+        elif args.kind == "local":
+            if __package__:
+                from .local_motion import LocalArm
+            else:
+                from local_motion import LocalArm
+            arm = LocalArm(args)
+            if not all(arm.catalog.get(f"drawo{cell}") for cell in CELLS):
+                print("This recording supports the robot playing X. Choose O for yourself.")
+        else:
+            arm = KinovaArm(args)
+        play(arm, camera=camera, robot_eraser=args.robot_eraser or args.kind != "local")
         return 0
     except (KeyboardInterrupt, EOFError):
         print("\nStopped. No automatic cleanup will run; check the arm before restarting.", file=sys.stderr)
         return 130
     except Exception as error:
-        print(f"Stopped: {error}. Check the arm before restarting; no further movements will run.", file=sys.stderr)
+        print(f"Stopped: {error}", file=sys.stderr)
         return 1
 
     finally:

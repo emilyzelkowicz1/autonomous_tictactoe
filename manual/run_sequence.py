@@ -1,31 +1,17 @@
-"""Run a sequence saved on a Kinova Gen3 through the Kortex Python API."""
+"""Inspect or replay a movement from the local Kinova JSON exports."""
 
 import argparse
+import json
+import math
 import sys
 import threading
 
-from kortex_api.autogen.client_stubs.BaseClientRpc import BaseClient
-from kortex_api.autogen.messages import Base_pb2
+if __package__:
+    from .local_motion import LocalArm, checked_steps, load_catalog
+else:
+    from local_motion import LocalArm, checked_steps, load_catalog
 
-from utilities import DeviceConnection
 
-
-def parse_args():
-    parser = argparse.ArgumentParser(
-        description="Find and play a sequence saved on a Kinova Gen3."
-    )
-    parser.add_argument("sequence", nargs="?", default="test", help="sequence name")
-    parser.add_argument("--ip", default="192.168.1.10", help="robot IP address")
-    parser.add_argument("-u", "--username", default="admin")
-    parser.add_argument("-p", "--password", default="admin")
-    parser.add_argument(
-        "--timeout", type=float, default=300.0, help="maximum run time in seconds"
-    )
-    parser.add_argument("--list", action="store_true", help="list sequences and exit")
-    parser.add_argument("-y", "--yes", action="store_true", help="skip safety prompt")
-    return parser.parse_args()
-
-     
 def sequence_event_name(notification):
     """Return the sequence event enum name without depending on its field name."""
     for field, value in notification.ListFields():
@@ -37,6 +23,7 @@ def sequence_event_name(notification):
 
 
 def run_sequence(base, sequence, timeout):
+    from kortex_api.autogen.messages import Base_pb2
     finished = threading.Event()
     result = {"event": None}
 
@@ -80,57 +67,46 @@ def run_sequence(base, sequence, timeout):
 
 
 def main():
-    args = parse_args()
-
-    # Ask before opening the robot session so it cannot time out while waiting
-    # for the operator to clear the workspace.
-    if not args.list and not args.yes:
-        print("WARNING: the robot arm is about to move.")
-        answer = input("Clear the workspace, keep the E-stop ready, then type YES: ")
-        if answer.strip() != "YES":
-            print("Cancelled; the robot was not moved.")
-            return 1
-
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sequence", nargs="?", default="Test", help="local movement name")
+    parser.add_argument("--ip", default="192.168.1.10")
+    parser.add_argument("-u", "--username", default="admin")
+    parser.add_argument("-p", "--password", default="admin")
+    parser.add_argument("--timeout", type=float, default=300, help="seconds for the entire movement")
+    parser.add_argument("--list", action="store_true", help="list local movement names and task counts")
+    parser.add_argument("--dry-run", action="store_true", help="print each recorded target offline")
+    parser.add_argument("-y", "--yes", action="store_true", help="skip the movement confirmation")
+    args = parser.parse_args()
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be a finite positive number")
     try:
-        with DeviceConnection.createTcpConnection(args) as router:
-            base = BaseClient(router)
-            sequences = list(base.ReadAllSequences().sequence_list)
-
-            if args.list:
-                if not sequences:
-                    print("No saved sequences were found on the robot.")
-                else:
-                    print("Saved sequences:")
-                    for sequence in sequences:
-                        print("  - {}".format(sequence.name))
-                return 0
-
-            matches = [s for s in sequences if s.name.casefold() == args.sequence.casefold()]
-            if not matches:
-                available = ", ".join(repr(s.name) for s in sequences) or "none"
-                print(
-                    "Sequence {!r} was not found. Available sequences: {}".format(
-                        args.sequence, available
-                    ),
-                    file=sys.stderr,
-                )
-                return 2
-
-            if len(matches) > 1:
-                print(
-                    "More than one sequence is named {!r}; refusing to guess.".format(
-                        args.sequence
-                    ),
-                    file=sys.stderr,
-                )
-                return 2
-
-            return 0 if run_sequence(base, matches[0], args.timeout) else 1
-    except KeyboardInterrupt:
-        print("\nInterrupted. Use the robot E-stop if motion does not stop.", file=sys.stderr)
+        catalog = load_catalog()
+        if args.list:
+            for name, tasks in catalog.items():
+                print(f"{name}: {len(tasks)}")
+            return 0
+        matches = [name for name in catalog if name.casefold() == args.sequence.casefold()]
+        if len(matches) != 1:
+            parser.error(f"Expected one local movement named {args.sequence!r}. Use --list for names.")
+        name = matches[0]
+        if args.dry_run:
+            for i, (kind, action) in enumerate(checked_steps(catalog, name), 1):
+                print(f"{i:02} {action['name']} | {kind} {json.dumps(action[kind])}")
+            return 0
+        arm = LocalArm(args, catalog)
+        arm.validate([name])
+        if not args.yes:
+            answer = input(f"Clear the workspace for {name}, keep the E-stop ready, then type YES: ")
+            if answer.strip() != "YES":
+                print("Cancelled.")
+                return 1
+        arm.run(name)
+        return 0
+    except (KeyboardInterrupt, EOFError):
+        print("Interrupted.", file=sys.stderr)
         return 130
     except Exception as error:
-        print("Could not run the sequence: {}".format(error), file=sys.stderr)
+        print(f"Could not run the movement: {error}", file=sys.stderr)
         return 1
 
 
