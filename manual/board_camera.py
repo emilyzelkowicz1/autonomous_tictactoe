@@ -73,20 +73,36 @@ def cell_region(i):
     return np.s_[row * 200 + 20:(row + 1) * 200 - 20, col * 200 + 20:(col + 1) * 200 - 20]
 
 
+def box_scores(before, after):
+    """Percent of each box (all nine) that changed: the one number shown AND used to rank.
+
+    It is the share of the box with new or vanished ink, judged against the board
+    around it, which ignores shadows. Only when no box shows any ink change at all
+    does it fall back to solid darkening (for example a very heavy mark).
+    Returns (percent per box, what was measured, exposure shift, ink threshold).
+    """
+    added, removed, exposure, threshold = cell_changes(before, after)
+    ink = [100 * float(np.mean((added | removed)[cell_region(i)])) for i in range(9)]
+    if max(ink) > 0:
+        return ink, 'ink', exposure, threshold
+    dark = covered(before, after, exposure)
+    return [100 * float(np.mean(dark[cell_region(i)])) for i in range(9)], 'darkening', exposure, threshold
+
+
 def change_report(before, after):
-    """Percent of each square that changed, as three printable rows."""
-    added, removed, _, threshold = cell_changes(before, after)
-    pct = [100 * float(np.mean((added | removed)[cell_region(i)])) for i in range(9)]
+    """The box scores as three printable rows (the same numbers the guesses are ranked by)."""
+    pct, measure, _, threshold = box_scores(before, after)
     rows = ['   '.join(f'{CELLS[r * 3 + c]}: {pct[r * 3 + c]:5.1f}%' for c in range(3)) for r in range(3)]
+    if measure != 'ink':
+        rows.append(f'(no ink change seen; showing {measure} instead)')
     return rows, threshold
 
 
 def ranked_moves(before, after, board):
-    """Empty boxes from most to least changed, plus notes. Never refuses.
+    """Empty boxes from highest to lowest score (see box_scores), plus notes. Never refuses.
 
-    The score counts thin new ink and solid darkening, so a thick marker O that fills
-    much of its box still counts. Anything unusual is returned as a note for the
-    player, who confirms the suggestions in this order. Returns (cells, notes).
+    Guess 1 is always the empty box with the highest printed percentage, guess 2 the
+    next, and so on. Returns (cells, notes).
     """
     if before.shape != after.shape or before.shape[:2] != (SIZE, SIZE):
         raise UncertainMove('Camera image dimensions changed; recalibrate.')
@@ -95,9 +111,8 @@ def ranked_moves(before, after, board):
     empty = [i for i in range(9) if not board[i]]
     if not empty:
         raise ValueError('There are no empty boxes left')
-    added, _, exposure, _ = cell_changes(before, after)
-    dark = covered(before, after, exposure)
-    score = {CELLS[i]: float(np.mean(added[cell_region(i)])) + float(np.mean(dark[cell_region(i)])) for i in empty}
+    pct, _, exposure, _ = box_scores(before, after)
+    score = {CELLS[i]: pct[i] for i in empty}
     ranked = sorted(score, key=score.get, reverse=True)
     best, notes = ranked[0], []
     if score[best] == 0:

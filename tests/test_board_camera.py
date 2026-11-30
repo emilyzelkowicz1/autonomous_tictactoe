@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -93,6 +94,20 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(ranked[:3], ['11', '22', '33'])
         self.assertEqual(self.player(after, ['', 'no', 'yes']), '22')
         self.assertEqual(self.player(after, ['', 'no', 'no', 'yes']), '33')
+
+    def test_first_guess_is_always_the_highest_printed_percentage(self):
+        # A small new mark in 33, plus a large dark shadow edge over 11 that is not ink.
+        before = self.whiteboard_view(seed=1)
+        after = self.whiteboard_view(8, seed=2).astype(np.float32)
+        after[20:180, 20:180] -= 60
+        after = np.clip(after, 0, 255).astype(np.uint8)
+        pct, _, _, _ = camera.box_scores(before, after)
+        ranked, _ = camera.ranked_moves(before, after, [''] * 9)
+        self.assertEqual(ranked, sorted(camera.CELLS, key=lambda c: pct[camera.CELLS.index(c)], reverse=True))
+        rows, _ = camera.change_report(before, after)
+        shown = {cell: float(v) for row in rows[:3] for cell, v in re.findall(r'(\d\d):\s*([\d.]+)%', row)}
+        self.assertEqual(len(shown), 9)
+        self.assertEqual(max(shown, key=shown.get), ranked[0])
 
     def test_after_three_wrong_guesses_the_player_types_the_box(self):
         after = self.blank()
