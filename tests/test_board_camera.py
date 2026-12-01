@@ -252,19 +252,42 @@ class VisionTests(unittest.TestCase):
             with self.assertRaises(camera.UncertainMove):
                 camera.combine_stable_frames(frames)
 
-    def test_failed_baseline_retries_before_drawing(self):
+    def baseline(self, pictures, answers=('',)):
         obj = camera.BoardCamera.__new__(camera.BoardCamera)
-        attempts = iter([camera.UncertainMove('Still focusing'), self.blank()])
+        pictures, answers = iter(pictures), iter(answers)
+
         def capture():
-            value = next(attempts)
+            value = next(pictures)
             if isinstance(value, Exception):
                 raise value
             return value
         obj.capture = capture
         messages = []
-        reference = obj.baseline(lambda _: '', messages.append)
+        with tempfile.TemporaryDirectory() as folder:
+            obj.debug_dir = folder
+            reference = obj.baseline(lambda _: next(answers, ''), messages.append)
+        return reference, messages
+
+    def test_failed_baseline_retries_before_drawing(self):
+        reference, messages = self.baseline([camera.UncertainMove('Still focusing'), self.whiteboard_view()])
         self.assertEqual(reference.shape, (600, 600, 3))
         self.assertTrue(any('Do not draw O yet' in m for m in messages))
+
+    def test_dark_reference_is_flagged_before_drawing(self):
+        dark = (self.whiteboard_view() * .2).astype(np.uint8)
+        # Enter retakes the reference; the second, normal picture is accepted.
+        reference, messages = self.baseline([dark, self.whiteboard_view()])
+        self.assertTrue(any('too dark' in m for m in messages))
+        self.assertGreater(float(np.mean(reference)), 150)
+        # 'go' keeps the dark picture anyway.
+        reference, _ = self.baseline([dark], answers=('', 'go'))
+        self.assertLess(float(np.mean(reference)), 60)
+
+    def test_picture_problem(self):
+        self.assertIsNone(camera.picture_problem(self.whiteboard_view()))
+        self.assertIn('too dark', camera.picture_problem(np.full((600, 600, 3), 30, np.uint8)))
+        self.assertIn('washed out', camera.picture_problem(np.full((600, 600, 3), 252, np.uint8)))
+        self.assertIn('almost no detail', camera.picture_problem(np.full((600, 600, 3), 150, np.uint8)))
 
     def calibrated(self, resolution):
         obj = camera.BoardCamera.__new__(camera.BoardCamera)

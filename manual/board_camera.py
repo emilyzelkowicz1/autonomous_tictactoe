@@ -124,6 +124,21 @@ def ranked_moves(before, after, board):
     return ranked, notes
 
 
+def picture_problem(image):
+    """A description of why a board photo is unusable for detection, or None if it looks fine."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    level, spread = float(np.mean(gray)), float(np.std(gray))
+    if level < 60:
+        return (f'the board picture is too dark (brightness {level:.0f} of 255). Add light, or try '
+                '--exposure with a higher value, or --plain-camera')
+    if level > 245:
+        return f'the board picture is washed out (brightness {level:.0f} of 255). Reduce glare or try --exposure'
+    if spread < 6:
+        return (f'the board picture has almost no detail (spread {spread:.1f}): it may be out of focus, '
+                'or the calibrated corners may not be on the board')
+    return None
+
+
 def why_no_change(before, after):
     """Most likely reason two board photos show no change, from what the photos look like."""
     a = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)
@@ -236,12 +251,15 @@ class BoardCamera:
     """Only the calibrated board area is used: anything moving outside it is ignored."""
 
     def __init__(self, index=0, calibration=None, settle=6.0, warmup=None, lock_focus=False,
-                 burst=15, resolution=(1280, 720), focus=None):
+                 burst=15, resolution=(1280, 720), focus=None, exposure=None, plain=False):
         """`settle`: seconds autofocus gets before every photo; also the warm-up unless `warmup` is given.
-        `focus`: a fixed manual focus value (turns autofocus off)."""
+        `focus`: a fixed manual focus value (turns autofocus off).
+        `exposure`: a fixed manual exposure value; otherwise automatic exposure is switched on.
+        `plain`: open the camera with OpenCV defaults only (no V4L2, MJPG or resolution request)."""
         self.index = index
         # On Linux, the V4L2 backend is the one that can change focus and resolution.
-        self.cap = cv2.VideoCapture(index, cv2.CAP_V4L2) if sys.platform.startswith('linux') else cv2.VideoCapture(index)
+        use_v4l2 = sys.platform.startswith('linux') and not plain
+        self.cap = cv2.VideoCapture(index, cv2.CAP_V4L2) if use_v4l2 else cv2.VideoCapture(index)
         if not self.cap.isOpened():
             self.cap.release()
             self.cap = cv2.VideoCapture(index)
@@ -258,11 +276,18 @@ class BoardCamera:
             # Ask for the calibrated resolution (or a high one when calibrating): more
             # pixels on the board make thin pen lines darker and easier to detect.
             width, height = self.data['resolution'] if self.data else resolution
-            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))  # needed for HD on many webcams
-            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            if not plain:
+                self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))  # needed for HD on many webcams
+                self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+                self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            self.set_exposure(exposure)
             if focus is not None:
                 self.set_manual_focus(focus)
+            else:
+                # Focus settings stay on the camera after a program ends, so a lock from an
+                # earlier run would otherwise still be in force. Start every run with autofocus
+                # on; --lock-focus locks it again after the warm-up below.
+                self.autofocus_on()
             self.warm_up(settle if warmup is None else warmup, lock_focus and focus is None)
             ok, frame = self.cap.read()
             if not ok:
@@ -303,6 +328,27 @@ class BoardCamera:
                                 capture_output=True, text=True)
         return result.returncode == 0
 
+    def set_exposure(self, value):
+        """Automatic exposure (value None) or a fixed manual exposure. V4L2 uses 3 = auto, 1 = manual."""
+        if value is None:
+            ok = (self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 3) or self.v4l2('auto_exposure=3')
+                  or self.v4l2('exposure_auto=3'))
+            if not ok:
+                print('Note: could not confirm automatic exposure is on.')
+            return
+        ok = (self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1) or self.v4l2('auto_exposure=1')
+              or self.v4l2('exposure_auto=1'))
+        ok = ok and (self.cap.set(cv2.CAP_PROP_EXPOSURE, value) or self.v4l2(f'exposure_time_absolute={value}')
+                     or self.v4l2(f'exposure_absolute={value}'))
+        print(f'Manual exposure set to {value}.' if ok else
+              f'Could not set manual exposure {value}. ' + FOCUS_HELP.format(index=self.index))
+
+    def autofocus_on(self):
+        """Turn autofocus back on (undoing any lock left by an earlier run)."""
+        if self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 1):
+            return True
+        return any(self.v4l2(control) for control in ('focus_automatic_continuous=1', 'focus_auto=1'))
+
     def autofocus_off(self):
         """Turn autofocus off, keeping the current focus position. Returns how, or None."""
         if self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 0) and self.cap.get(cv2.CAP_PROP_AUTOFOCUS) == 0:
@@ -315,6 +361,7 @@ class BoardCamera:
 
     def set_manual_focus(self, value):
         how = self.autofocus_off()
+        self.focus_changed = bool(how)
         if how and (self.cap.set(cv2.CAP_PROP_FOCUS, value) or self.v4l2(f'focus_absolute={value}')):
             print(f'Manual focus set to {value} (autofocus off via {how}).')
         else:
@@ -331,13 +378,20 @@ class BoardCamera:
         if lock_focus:
             # Keep the focus autofocus just found, so hands near the board cannot make it hunt.
             how = self.autofocus_off()
+            self.focus_changed = bool(how)
             if how:
                 print(f'Autofocus locked at the current focus (via {how}).')
             else:
                 print('Could not lock focus; autofocus stays on. ' + FOCUS_HELP.format(index=self.index))
 
     def close(self):
-        self.cap.release()
+        # Leave the camera with autofocus on, so other programs and later runs are not
+        # stuck at a focus locked by this one.
+        try:
+            if getattr(self, 'focus_changed', False):
+                self.autofocus_on()
+        finally:
+            self.cap.release()
 
     def frame(self):
         # Drain buffered frames after the operator returns to the terminal.
@@ -379,6 +433,13 @@ class BoardCamera:
             except UncertainMove as error:
                 write(f'Reference not accepted: {error} Do not draw {symbol} yet; retry or enter quit.')
                 continue
+            save_debug(reference, reference, getattr(self, 'debug_dir', 'camera-debug'), 'reference')
+            problem = picture_problem(reference)
+            if problem:
+                write(f'  Warning: {problem} (see camera-debug/reference-after.png).')
+                answer = read("Press Enter to retake the reference, or type 'go' to use it anyway: ")
+                if answer.strip().lower() != 'go':
+                    continue
             write(f'Reference captured. Draw one {symbol} now, then move your hand clear.')
             return reference
 
@@ -464,26 +525,32 @@ def main():
     parser.add_argument('--lock-focus', action='store_true', help='lock focus after warm-up, if the camera allows it')
     parser.add_argument('--burst', type=int, default=15, help='frames averaged into each photo (default 15)')
     parser.add_argument('--focus', type=int, help='fixed manual focus value; turns autofocus off')
+    parser.add_argument('--exposure', type=int, help='fixed manual exposure value (default: automatic exposure)')
+    parser.add_argument('--plain-camera', action='store_true',
+                        help='open the camera with OpenCV defaults only (the older behaviour)')
     parser.add_argument('--resolution', default='1280x720',
                         help='camera resolution to request when calibrating (default 1280x720)')
     args = parser.parse_args()
     resolution = tuple(int(v) for v in args.resolution.lower().split('x'))
     camera = BoardCamera(args.camera_index, None if args.calibrate else args.calibration,
                          settle=args.settle, lock_focus=args.lock_focus, burst=args.burst, resolution=resolution,
-                         focus=args.focus)
+                         focus=args.focus, exposure=args.exposure, plain=args.plain_camera)
     try:
         if args.calibrate:
             calibrate(camera, args.calibration)
         else:
             print('Camera-only test. Start with an empty board. No robot connection is used.')
+            symbol = ''
+            while symbol not in ('X', 'O'):
+                symbol = input('Which symbol will you draw? (x/o): ').strip().upper()
             board = [''] * 9
             while not all(board):
-                reference = camera.baseline()
-                cell = camera.human_move(reference, board)
+                reference = camera.baseline(symbol=symbol)
+                cell = camera.human_move(reference, board, symbol=symbol)
                 if cell == 'done':
                     break
-                board[CELLS.index(cell)] = 'O'
-                print(f'Accepted O: {cell}')
+                board[CELLS.index(cell)] = symbol
+                print(f'Accepted {symbol}: {cell}')
     finally:
         camera.close()
 
