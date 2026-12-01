@@ -116,20 +116,57 @@ def ranked_moves(before, after, board):
     ranked = sorted(score, key=score.get, reverse=True)
     best, notes = ranked[0], []
     if score[best] == 0:
-        difference = float(np.mean(cv2.absdiff(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY),
-                                               cv2.cvtColor(after, cv2.COLOR_BGR2GRAY))))
-        if difference < 1.5:
-            notes.append('The before and after photos are practically identical, so this is only a guess. '
-                         "Draw only after 'Reference captured' appears, and check the mark is inside the "
-                         'calibrated board (see camera-debug/latest-after.png).')
-        else:
-            notes.append('The photos differ, but no new ink was found inside any box; this is only a guess. '
-                         'See camera-debug/latest-changes.png (boxes outlined in green).')
+        notes.append('No change found in any box, so this is only a guess. ' + why_no_change(before, after))
     elif len(ranked) > 1 and score[ranked[1]] >= .8 * score[best]:
         notes.append(f'Box {ranked[1]} changed almost as much as {best}.')
     if abs(exposure) > 20:
         notes.append('The lighting changed a lot between the two photos.')
     return ranked, notes
+
+
+def why_no_change(before, after):
+    """Most likely reason two board photos show no change, from what the photos look like."""
+    a = cv2.cvtColor(before, cv2.COLOR_BGR2GRAY)
+    b = cv2.cvtColor(after, cv2.COLOR_BGR2GRAY)
+    if np.array_equal(a, b):
+        return ('The two photos are exactly identical: the camera is probably sending a frozen picture. '
+                'Close other programs using the camera, unplug and replug it, then restart.')
+    if np.mean(b < 20) > .3:
+        return ('Much of the board picture is black: the calibrated corners are partly outside the camera view. '
+                'Recalibrate with board_camera.py --calibrate.')
+    if float(np.std(b)) < 6:
+        return (f'The board picture has almost no contrast (brightness {np.mean(b):.0f}, spread {np.std(b):.1f}): '
+                'it is washed out, too dark or far out of focus. Check lighting and --focus.')
+    if float(np.mean(cv2.absdiff(a, b))) < 1.5:
+        return ("The photos barely differ: either the mark was drawn before 'Reference captured' appeared, "
+                'or it is outside the calibrated board. Compare camera-debug/latest-before.png and latest-after.png.')
+    return ('The photos differ, but not inside the boxes: the mark may be on a grid line or outside the board. '
+            'See camera-debug/latest-changes.png (checked areas outlined in green).')
+
+
+def mark_shape(before, after, cell):
+    """'X', 'O' or None (unclear) for the new ink in one box.
+
+    An X's strokes cross at its middle, so its centre is inked; an O is a ring with an
+    empty centre. The centre is taken at the middle of the new ink, so a mark drawn
+    off-centre in its box is still judged correctly.
+    """
+    added, _, _, _ = cell_changes(before, after)
+    ink = added[cell_region(CELLS.index(cell))]
+    ys, xs = np.nonzero(ink)
+    if len(xs) < 40:
+        return None
+    cx, cy = (xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2
+    half = max(4, int(.15 * max(xs.max() - xs.min(), ys.max() - ys.min())))
+    y0, x0 = int(cy) - half, int(cx) - half
+    centre = ink[max(0, y0):y0 + 2 * half, max(0, x0):x0 + 2 * half]
+    box = ink[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    ratio = float(np.mean(centre)) / max(float(np.mean(box)), 1e-9)
+    if ratio > .8:
+        return 'X'
+    if ratio < .25:
+        return 'O'
+    return None
 
 
 def suggest_move(before, after, board):
@@ -251,7 +288,11 @@ class BoardCamera:
                                    'a different shape. Recalibrate with board_camera.py --calibrate.')
             if (width, height) != (cw, ch):
                 print(f'  Note: camera delivers {width}x{height}; scaling the {cw}x{ch} calibration to match.')
-            self.scaled[(width, height)] = (self.points * np.float32([width / cw, height / ch])).astype(np.float32)
+            corners = (self.points * np.float32([width / cw, height / ch])).astype(np.float32)
+            if np.any(corners < 0) or np.any(corners[:, 0] >= width) or np.any(corners[:, 1] >= height):
+                raise RuntimeError('The calibrated board corners are outside the camera picture. '
+                                   'Recalibrate with board_camera.py --calibrate.')
+            self.scaled[(width, height)] = corners
         return self.scaled[(width, height)]
 
     def v4l2(self, *controls):
@@ -362,6 +403,9 @@ class BoardCamera:
             for note in notes:
                 write(f'  Note: {note}')
             for attempt, cell in enumerate(ranked[:guesses], 1):
+                shape = mark_shape(reference, after, cell)
+                if shape and shape != symbol:
+                    write(f'  Note: the new mark in {cell} looks like an {shape}, but you are {symbol}.')
                 answer = read(f'Guess {attempt}: did you draw {symbol} in {cell}? (yes/no): ').strip().lower()
                 if answer in ('yes', 'y'):
                     return cell

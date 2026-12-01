@@ -112,7 +112,53 @@ class VisionTests(unittest.TestCase):
     def test_identical_photos_explain_the_likely_cause(self):
         board_image = self.whiteboard_view(2, seed=1)  # O already in the reference photo
         _, notes = camera.ranked_moves(board_image, board_image.copy(), [''] * 9)
-        self.assertTrue(any("Draw only after 'Reference captured'" in n for n in notes))
+        self.assertTrue(any('frozen' in n for n in notes))
+
+    def test_zero_change_reasons(self):
+        board = self.whiteboard_view(seed=1)
+        self.assertIn('frozen', camera.why_no_change(board, board.copy()))
+        black = board.copy()
+        black[:, :400] = 0
+        self.assertIn('outside the camera view', camera.why_no_change(board, black))
+        flat = np.full_like(board, 250)
+        self.assertIn('no contrast', camera.why_no_change(board, flat))
+        self.assertIn('Reference captured', camera.why_no_change(board, self.whiteboard_view(seed=2)))
+
+    def draw_x(self, image, centre, size=45, width=7):
+        x, y = centre
+        cv2.line(image, (x - size, y - size), (x + size, y + size), (0, 0, 0), width)
+        cv2.line(image, (x + size, y - size), (x - size, y + size), (0, 0, 0), width)
+
+    def test_x_is_detected_like_an_o(self):
+        for i, cell in enumerate(camera.CELLS):
+            before = self.blank()
+            after = before.copy()
+            row, col = divmod(i, 3)
+            self.draw_x(after, (col * 200 + 100, row * 200 + 100))
+            self.assertEqual(camera.detect_move(before, after, [''] * 9), cell)
+
+    def test_mark_shape_tells_x_from_o(self):
+        before = self.blank()
+        x_mark, o_mark = before.copy(), before.copy()
+        self.draw_x(x_mark, (520, 90), size=35)          # off-centre X in 13
+        self.mark(o_mark, 2)
+        self.assertEqual(camera.mark_shape(before, x_mark, '13'), 'X')
+        self.assertEqual(camera.mark_shape(before, o_mark, '13'), 'O')
+        grey_o = self.whiteboard_view(2, seed=2)          # thin grey O on a small whiteboard
+        self.assertEqual(camera.mark_shape(self.whiteboard_view(seed=1), grey_o, '13'), 'O')
+
+    def test_wrong_symbol_gets_a_note_but_is_still_accepted(self):
+        after = self.blank()
+        self.mark(after, 0)                                # an O drawn by the X player
+        messages = []
+        obj = camera.BoardCamera.__new__(camera.BoardCamera)
+        obj.capture = lambda: after
+        answers = iter(['', 'yes'])
+        with tempfile.TemporaryDirectory() as folder:
+            obj.debug_dir = folder
+            cell = obj.human_move(self.blank(), [''] * 9, lambda _: next(answers), messages.append, 'X')
+        self.assertEqual(cell, '11')
+        self.assertTrue(any('looks like an O, but you are X' in m for m in messages))
 
     def test_every_photo_saves_the_latest_images(self):
         after = self.blank()
