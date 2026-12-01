@@ -116,7 +116,15 @@ def ranked_moves(before, after, board):
     ranked = sorted(score, key=score.get, reverse=True)
     best, notes = ranked[0], []
     if score[best] == 0:
-        notes.append('No clear change was seen; this is only a best guess.')
+        difference = float(np.mean(cv2.absdiff(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY),
+                                               cv2.cvtColor(after, cv2.COLOR_BGR2GRAY))))
+        if difference < 1.5:
+            notes.append('The before and after photos are practically identical, so this is only a guess. '
+                         "Draw only after 'Reference captured' appears, and check the mark is inside the "
+                         'calibrated board (see camera-debug/latest-after.png).')
+        else:
+            notes.append('The photos differ, but no new ink was found inside any box; this is only a guess. '
+                         'See camera-debug/latest-changes.png (boxes outlined in green).')
     elif len(ranked) > 1 and score[ranked[1]] >= .8 * score[best]:
         notes.append(f'Box {ranked[1]} changed almost as much as {best}.')
     if abs(exposure) > 20:
@@ -135,10 +143,11 @@ def detect_move(before, after, board):
     return suggest_move(before, after, board)[0]
 
 
-def save_debug(before, after, folder='camera-debug'):
-    """Write the two board images and a picture of what changed; returns the file prefix."""
+def save_debug(before, after, folder='camera-debug', name=None):
+    """Write the two board images and a picture of what changed; returns the file prefix.
+    `name` overwrites a fixed set of files (e.g. 'latest') instead of time-stamped ones."""
     Path(folder).mkdir(exist_ok=True)
-    prefix = str(Path(folder) / time.strftime('move-%H%M%S'))
+    prefix = str(Path(folder) / (name or time.strftime('move-%H%M%S')))
     added, removed, _, _ = cell_changes(before, after)
     diff = after.copy()
     diff[added] = (0, 0, 255)      # new ink in red
@@ -344,6 +353,8 @@ class BoardCamera:
                 write(f'Could not get a steady photo: {error} Press Enter to try again.')
                 continue
             ranked, notes = ranked_moves(reference, after, board)
+            # Always keep the latest pair, so what the camera saw can be checked at any time.
+            save_debug(reference, after, getattr(self, 'debug_dir', 'camera-debug'), 'latest')
             rows, _ = change_report(reference, after)
             write('  Changed area per square:')
             for row in rows:

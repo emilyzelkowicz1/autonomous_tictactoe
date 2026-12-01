@@ -39,7 +39,7 @@ class VisionTests(unittest.TestCase):
         after = before.copy()
         cell, notes = camera.suggest_move(before, after, [''] * 9)  # nothing drawn
         self.assertIn(cell, camera.CELLS)
-        self.assertTrue(any('best guess' in n for n in notes))
+        self.assertTrue(any('only a guess' in n for n in notes))
         self.mark(after, 0)  # change only in an occupied box
         cell, notes = camera.suggest_move(before, after, ['X'] + [''] * 8)
         self.assertNotEqual(cell, '11')
@@ -108,6 +108,24 @@ class VisionTests(unittest.TestCase):
         shown = {cell: float(v) for row in rows[:3] for cell, v in re.findall(r'(\d\d):\s*([\d.]+)%', row)}
         self.assertEqual(len(shown), 9)
         self.assertEqual(max(shown, key=shown.get), ranked[0])
+
+    def test_identical_photos_explain_the_likely_cause(self):
+        board_image = self.whiteboard_view(2, seed=1)  # O already in the reference photo
+        _, notes = camera.ranked_moves(board_image, board_image.copy(), [''] * 9)
+        self.assertTrue(any("Draw only after 'Reference captured'" in n for n in notes))
+
+    def test_every_photo_saves_the_latest_images(self):
+        after = self.blank()
+        self.mark(after, 0)
+        reference = self.blank()
+        obj = camera.BoardCamera.__new__(camera.BoardCamera)
+        obj.capture = lambda: after
+        answers = iter(['', 'yes'])
+        with tempfile.TemporaryDirectory() as folder:
+            obj.debug_dir = folder
+            obj.human_move(reference, [''] * 9, lambda _: next(answers), lambda _: None)
+            self.assertTrue((Path(folder) / 'latest-after.png').exists())
+            self.assertTrue((Path(folder) / 'latest-changes.png').exists())
 
     def test_after_three_wrong_guesses_the_player_types_the_box(self):
         after = self.blank()
