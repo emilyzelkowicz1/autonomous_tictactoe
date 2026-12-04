@@ -11,6 +11,7 @@ MOTION_DIR = Path(__file__).resolve().parent / "motions"
 ACTION_TYPES = {"reachPose": 6, "reachJointAngles": 7, "sendGripperCommand": 33, "delay": 31}
 AXES = ("x", "y", "z", "thetaX", "thetaY", "thetaZ")
 JOINT_COUNT = 6
+GRIPPER_TOLERANCE = 0.01  # recorded gripper positions this far outside [0, 1] are clamped
 
 
 def load_catalog(directory=MOTION_DIR):
@@ -61,8 +62,11 @@ def action_kind(action):
     elif kind == "sendGripperCommand":
         fingers = target["gripper"]["finger"]
         if (target["mode"] != 3 or len(fingers) != 1 or fingers[0]["fingerIdentifier"] != 1
-                or not number(fingers[0].get("value")) or not 0 <= fingers[0]["value"] <= 1):
+                or not number(fingers[0].get("value"))
+                or not -GRIPPER_TOLERANCE <= fingers[0]["value"] <= 1 + GRIPPER_TOLERANCE):
             raise ValueError("Expected a position in [0, 1] for gripper finger 1")
+        # Web App exports record "fully open/closed" with float noise such as -0.0001.
+        fingers[0]["value"] = min(max(fingers[0]["value"], 0.0), 1.0)
     elif type(target["duration"]) is not int or target["duration"] < 0:
         raise ValueError("Expected a non-negative delay in seconds")
     return kind
