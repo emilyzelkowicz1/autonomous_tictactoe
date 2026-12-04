@@ -39,18 +39,18 @@ class GameTests(unittest.TestCase):
                 return '11' if board[0] == '' else 'done'
         camera = Camera()
         arm = Arm()
-        answers = iter(['yes', 'o', 'yes', 'yes', 'yes', 'no'])
+        answers = iter(['yes', 'o', 'yes', 'yes', 'yes', 'yes', 'no'])
         game.play(arm, lambda _: next(answers), lambda _: None, camera=camera)
         self.assertEqual(camera.last_board[0], 'O')
         self.assertNotIn('drawx11', arm.calls)
-        self.assertEqual(arm.calls[-4:], ['markerDown', 'eraserUp', 'eraseBoard', 'eraserDown'])
+        self.assertEqual(arm.calls[-4:], ['markerDown', 'pickupEraser', 'eraseBoard', 'eraserDown'])
 
     def test_no_does_not_connect(self):
         self.assertEqual(self.play(['maybe', 'no']), [])
 
     def test_two_rounds_and_invalid_moves(self):
-        answers = ['yes', 'o', 'yes', '44', '22', '11', 'yes', '11', 'done', 'yes',
-                   'yes', 'o', 'yes', 'done', 'yes', 'no']
+        answers = ['yes', 'o', 'yes', '44', '22', '11', 'yes', '11', 'done', 'yes', 'yes',
+                   'yes', 'o', 'yes', 'done', 'yes', 'yes', 'no']
         calls = self.play(answers)
         self.assertEqual(calls.count('drawx22'), 2)
         self.assertEqual(calls.count('eraserDown'), 2)
@@ -88,15 +88,36 @@ class GameTests(unittest.TestCase):
         self.assertIn('X', terminals)
 
     def test_done_cleans_up(self):
-        self.assertEqual(self.play(['yes', 'o', 'yes', 'done', 'yes', 'no'])[-4:],
-                         ['markerDown', 'eraserUp', 'eraseBoard', 'eraserDown'])
+        self.assertEqual(self.play(['yes', 'o', 'yes', 'done', 'yes', 'yes', 'no'])[-4:],
+                         ['markerDown', 'pickupEraser', 'eraseBoard', 'eraserDown'])
 
     def test_failure_stops_further_motion(self):
         arm = Arm('drawx22')
         with self.assertRaises(RuntimeError):
             self.play(['yes', 'o', 'yes', '11'], arm)
         self.assertEqual(arm.calls[-1], 'drawx22')
-        self.assertNotIn('eraserUp', arm.calls)
+        self.assertNotIn('pickupEraser', arm.calls)
+
+    def test_erase_waits_for_ready(self):
+        prompts = []
+        answers = iter(['yes', 'o', 'yes', 'done', 'yes', 'no', 'yes', 'no'])
+        arm = Arm()
+        def read(prompt):
+            prompts.append((prompt, list(arm.calls)))
+            return next(answers)
+        game.play(arm, read, lambda _: None)
+        erase_prompts = [calls for prompt, calls in prompts if 'erase the board' in prompt]
+        self.assertEqual(len(erase_prompts), 2)
+        self.assertEqual(erase_prompts[0][-1], 'markerDown')
+        self.assertNotIn('pickupEraser', erase_prompts[1])
+        self.assertEqual(arm.calls[-3:], ['pickupEraser', 'eraseBoard', 'eraserDown'])
+
+    def test_hand_erase_skips_eraser(self):
+        arm = Arm()
+        answers = iter(['yes', 'o', 'yes', 'done', 'yes', 'no'])
+        game.play(arm, lambda _: next(answers), lambda _: None, robot_eraser=False)
+        self.assertEqual(arm.calls[-1], 'markerDown')
+        self.assertNotIn('pickupEraser', arm.names)
 
     def test_declining_clearance_does_not_move(self):
         self.assertEqual(self.play(['yes', 'o', 'no', 'no']), ['validate'])
@@ -128,7 +149,7 @@ class ResolveTests(unittest.TestCase):
 class SymbolTests(unittest.TestCase):
     def test_person_x_goes_first_and_robot_draws_o(self):
         arm = Arm()
-        answers = iter(['yes', 'maybe', 'x', 'yes', '11', 'yes', 'done', 'yes', 'no'])
+        answers = iter(['yes', 'maybe', 'x', 'yes', '11', 'yes', 'done', 'yes', 'yes', 'no'])
         game.play(arm, lambda _: next(answers), lambda _: None)
         self.assertIn('drawo22', arm.names)
         self.assertNotIn('drawx22', arm.names)

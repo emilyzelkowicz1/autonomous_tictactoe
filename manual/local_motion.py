@@ -32,6 +32,9 @@ def load_catalog(directory=MOTION_DIR):
         if pose["name"] in catalog:
             raise ValueError(f"Duplicate local movement {pose['name']!r}")
         catalog[pose["name"]] = [pose]
+    # Older exports call the eraser pick-up "eraserUp"; the game asks for "pickupEraser".
+    if "pickupEraser" not in catalog and "eraserUp" in catalog:
+        catalog["pickupEraser"] = catalog["eraserUp"]
     return catalog
 
 

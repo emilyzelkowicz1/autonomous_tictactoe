@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tic-Tac-Toe · Kinova Gen3</title>
+<style>
+  :root {
+    --bg: #0f1420; --panel: #171e2e; --panel-2: #1e2638; --line: #2a3450;
+    --text: #e8ecf5; --muted: #8b95ad; --accent: #4f8cff; --accent-2: #7aa8ff;
+    --x: #ff5d73; --o: #3fd0b6; --board: #f7f8fb; --ink: #1d2433; --warn: #ffb648; --bad: #ff5d73;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--text);
+    background: radial-gradient(1200px 600px at 15% -10%, #1b2a4d 0%, transparent 60%),
+                radial-gradient(900px 500px at 110% 110%, #14324a 0%, transparent 55%), var(--bg);
+    display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 18px 28px; border-bottom: 1px solid var(--line);
+  }
+  h1 { margin: 0; font-size: 20px; letter-spacing: .2px; font-weight: 650; }
+  h1 small { color: var(--muted); font-weight: 500; margin-left: 8px; font-size: 14px; }
+  .score { display: flex; gap: 10px; }
+  .pill {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 999px;
+    padding: 6px 14px; display: flex; gap: 8px; align-items: baseline; font-size: 13px; color: var(--muted);
+  }
+  .pill b { color: var(--text); font-size: 16px; font-variant-numeric: tabular-nums; }
+  main {
+    flex: 1; display: grid; grid-template-columns: minmax(360px, 1.1fr) minmax(340px, 1fr);
+    gap: 24px; padding: 24px 28px; min-height: 0;
+  }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; }
+
+  /* Board */
+  .stage { display: flex; flex-direction: column; gap: 14px; padding: 20px; }
+  .status {
+    display: flex; align-items: center; gap: 10px; min-height: 40px;
+    padding: 8px 14px; border-radius: 12px; background: var(--panel-2); color: var(--muted);
+  }
+  .status .dot { width: 10px; height: 10px; border-radius: 50%; background: #4a5570; flex: none; }
+  .status.moving { color: var(--text); }
+  .status.moving .dot { background: var(--warn); box-shadow: 0 0 0 0 rgba(255,182,72,.6); animation: pulse 1.2s infinite; }
+  .status.turn .dot { background: var(--o); }
+  .status .who { margin-left: auto; display: flex; gap: 8px; font-size: 13px; }
+  .tag { padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); }
+  .tag.x { color: var(--x); } .tag.o { color: var(--o); }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 10px rgba(255,182,72,0); } 100% { box-shadow: 0 0 0 0 rgba(255,182,72,0); } }
+
+  .board-wrap { position: relative; aspect-ratio: 1; width: 100%; max-width: 560px; margin: 0 auto; }
+  .board {
+    width: 100%; height: 100%; border-radius: 16px; background: var(--board);
+    box-shadow: inset 0 0 0 1px #d9dde8, 0 20px 50px -20px rgba(0,0,0,.6);
+  }
+  .grid path { stroke: var(--ink); stroke-width: 5; stroke-linecap: round; fill: none; opacity: .85; }
+  .cell { fill: transparent; }
+  .cell.open { cursor: pointer; }
+  .cell.open:hover { fill: rgba(79,140,255,.12); }
+  .label { fill: #b3bacb; font: 600 13px ui-monospace, Consolas, monospace; pointer-events: none; }
+  .mark { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 9; pointer-events: none; }
+  .mark.X { stroke: var(--x); } .mark.O { stroke: var(--o); }
+  .mark path, .mark circle { stroke-dasharray: 400; stroke-dashoffset: 400; animation: draw .7s ease-out forwards; }
+  .mark path + path { animation-delay: .35s; }
+  .mark.last { filter: drop-shadow(0 0 6px rgba(79,140,255,.45)); }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+  .win { stroke: var(--ink); stroke-width: 7; stroke-linecap: round; opacity: .75;
+         stroke-dasharray: 600; stroke-dashoffset: 600; animation: draw .6s .3s ease-out forwards; }
+  .erasing .marks, .erasing .win { animation: wipe 2.4s ease-in forwards; }
+  @keyframes wipe { 0% { opacity: 1; filter: blur(0); } 100% { opacity: 0; filter: blur(6px); } }
+  .eraser { display: none; }
+  .erasing .eraser { display: block; animation: sweep 2.4s ease-in-out infinite; }
+  @keyframes sweep { 0% { transform: translate(40px, 60px); } 25% { transform: translate(240px, 60px); }
+                     50% { transform: translate(40px, 160px); } 75% { transform: translate(240px, 220px); }
+                     100% { transform: translate(40px, 60px); } }
+
+  .banner {
+    position: absolute; inset: auto 16px 16px 16px; padding: 14px 18px; border-radius: 14px;
+    background: rgba(15,20,32,.92); backdrop-filter: blur(6px); border: 1px solid var(--line);
+    display: none; align-items: center; gap: 12px; font-size: 18px; font-weight: 650;
+    animation: rise .35s ease-out;
+  }
+  .banner.show { display: flex; }
+  .banner .emoji { font-size: 26px; }
+  @keyframes rise { from { transform: translateY(10px); opacity: 0; } }
+
+  /* Right column */
+  .side { display: flex; flex-direction: column; gap: 18px; min-height: 0; }
+  .ask { padding: 22px; }
+  .ask .eyebrow { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 1.2px; margin-bottom: 8px; }
+  .ask .question { font-size: 19px; font-weight: 600; min-height: 28px; }
+  .ask .hint { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+  button {
+    font: inherit; font-weight: 600; color: var(--text); background: var(--panel-2);
+    border: 1px solid var(--line); border-radius: 12px; padding: 11px 20px; cursor: pointer;
+    transition: transform .08s, background .15s, border-color .15s;
+  }
+  button:hover { border-color: var(--accent); }
+  button:active { transform: scale(.97); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: white; }
+  button.primary:hover { background: var(--accent-2); }
+  button.mark { font-size: 26px; width: 84px; height: 72px; padding: 0; }
+  button.mark.x { color: var(--x); } button.mark.o { color: var(--o); }
+  button:disabled { opacity: .5; cursor: default; }
+  .typed { display: flex; gap: 8px; margin-top: 14px; }
+  .typed input {
+    flex: 1; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+    border-radius: 10px; padding: 9px 12px; outline: none;
+  }
+  .typed input:focus { border-color: var(--accent); }
+  .typed button { padding: 9px 14px; }
+  .waiting { color: var(--muted); display: flex; align-items: center; gap: 10px; }
+  .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .log { flex: 1; min-height: 220px; display: flex; flex-direction: column; overflow: hidden; }
+  .log h2 { margin: 0; padding: 14px 20px; font-size: 13px; color: var(--muted); font-weight: 600;
+            text-transform: uppercase; letter-spacing: 1.2px; border-bottom: 1px solid var(--line); }
+  .feed { flex: 1; overflow-y: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { max-width: 88%; padding: 8px 12px; border-radius: 12px; background: var(--panel-2); white-space: pre-wrap; word-break: break-word; }
+  .msg.you { align-self: flex-end; background: rgba(79,140,255,.18); border: 1px solid rgba(79,140,255,.35); }
+  .msg.mono { font: 12.5px/1.4 ui-monospace, Consolas, monospace; color: var(--muted); background: transparent; padding: 0 12px; }
+  .alert { padding: 14px 18px; border-radius: 14px; border: 1px solid var(--bad); background: rgba(255,93,115,.1); display: none; }
+  .alert.show { display: block; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tic-Tac-Toe <small>Kinova Gen3</small></h1>
+  <div class="score">
+    <div class="pill">You <b id="s-you">0</b></div>
+    <div class="pill">Robot <b id="s-robot">0</b></div>
+    <div class="pill">Draws <b id="s-draw">0</b></div>
+  </div>
+</header>
+
+<main>
+  <section class="card stage">
+    <div class="status" id="status"><span class="dot"></span><span id="status-text">Connecting…</span>
+      <span class="who" id="who"></span></div>
+    <div class="board-wrap" id="board-wrap">
+      <svg class="board" viewBox="0 0 300 300" id="board">
+        <g class="grid">
+          <path d="M101 18 C 99 110, 102 190, 100 282"/>
+          <path d="M200 18 C 202 100, 198 200, 201 282"/>
+          <path d="M18 100 C 110 102, 190 98, 282 101"/>
+          <path d="M18 200 C 100 198, 200 202, 282 199"/>
+        </g>
+        <g id="labels"></g>
+        <g class="marks" id="marks"></g>
+        <g id="winline"></g>
+        <g id="cells"></g>
+        <g class="eraser"><rect x="-26" y="-14" width="52" height="28" rx="6" fill="#3a4766"/>
+          <rect x="-26" y="6" width="52" height="8" rx="3" fill="#c9ced9"/></g>
+      </svg>
+      <div class="banner" id="banner"><span class="emoji" id="banner-emoji"></span><span id="banner-text"></span></div>
+    </div>
+  </section>
+
+  <section class="side">
+    <div class="alert" id="alert"></div>
+    <div class="card ask">
+      <div class="eyebrow" id="ask-eyebrow">Robot says</div>
+      <div class="question" id="question"></div>
+      <div class="hint" id="hint"></div>
+      <div class="buttons" id="buttons"></div>
+      <form class="typed" id="typed" autocomplete="off">
+        <input id="typed-input" placeholder="Or type an answer…">
+        <button type="submit">Send</button>
+      </form>
+    </div>
+    <div class="card log">
+      <h2>Conversation</h2>
+      <div class="feed" id="feed"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const CELLS = ["11","12","13","21","22","23","31","32","33"];
+const LINES = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+const NS = "http://www.w3.org/2000/svg";
+const $ = id => document.getElementById(id);
+const centre = i => [50 + (i % 3) * 100, 50 + Math.floor(i / 3) * 100];
+let state = null, version = -1, sending = false, drawn = Array(9).fill(""), logCount = 0;
+
+function el(tag, attrs, parent) {
+  const node = document.createElementNS(NS, tag);
+  for (const k in attrs) node.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(node);
+  return node;
+}
+
+// static cell labels + click targets
+CELLS.forEach((c, i) => {
+  const [x, y] = centre(i);
+  el("text", { x: x - 42, y: y - 34, class: "label" }, $("labels")).textContent = c;
+  const r = el("rect", { x: x - 48, y: y - 48, width: 96, height: 96, rx: 8, class: "cell", "data-i": i }, $("cells"));
+  r.addEventListener("click", () => {
+    if (state && state.prompt && state.prompt.cells && !state.board[i]) send(c);
+  });
+});
+
+function drawMark(i, mark) {
+  const [x, y] = centre(i), s = 26, g = el("g", { class: "mark " + mark, "data-i": i }, $("marks"));
+  if (mark === "X") {
+    el("path", { d: `M${x - s} ${y - s} L${x + s} ${y + s}` }, g);
+    el("path", { d: `M${x + s} ${y - s} L${x - s} ${y + s}` }, g);
+  } else {
+    el("circle", { cx: x, cy: y, r: 29, transform: `rotate(-90 ${x} ${y})` }, g);
+  }
+}
+
+function renderBoard(s) {
+  if (s.board.every(v => !v) && drawn.some(v => v)) { $("marks").innerHTML = ""; drawn = Array(9).fill(""); }
+  s.board.forEach((m, i) => { if (m && drawn[i] !== m) { drawMark(i, m); drawn[i] = m; } });
+  document.querySelectorAll(".mark").forEach(g =>
+    g.classList.toggle("last", s.last && CELLS[+g.dataset.i] === s.last));
+  const open = s.prompt && s.prompt.cells;
+  document.querySelectorAll(".cell").forEach(r => r.classList.toggle("open", !!open && !s.board[+r.dataset.i]));
+
+  $("winline").innerHTML = "";
+  const line = LINES.find(([a, b, c]) => s.board[a] && s.board[a] === s.board[b] && s.board[a] === s.board[c]);
+  if (line) {
+    const [x1, y1] = centre(line[0]), [x2, y2] = centre(line[2]);
+    const dx = Math.sign(x2 - x1) * 30, dy = Math.sign(y2 - y1) * 30;
+    el("line", { x1: x1 - dx, y1: y1 - dy, x2: x2 + dx, y2: y2 + dy, class: "win" }, $("winline"));
+  }
+  $("board-wrap").classList.toggle("erasing", !!s.erasing);
+
+  const banner = $("banner");
+  if (s.result && s.result !== "ended") {
+    const robotWon = s.result === s.robot, draw = s.result === "draw";
+    $("banner-emoji").textContent = draw ? "🤝" : robotWon ? "🤖" : "🎉";
+    $("banner-text").textContent = draw ? "It's a draw." : robotWon ? `${s.result} wins — the robot takes it.` : `${s.result} wins — you beat the robot!`;
+    banner.classList.add("show");
+  } else banner.classList.remove("show");
+}
+
+function renderStatus(s) {
+  const st = $("status");
+  st.className = "status";
+  let text;
+  if (s.error) text = "Stopped";
+  else if (s.finished) text = "Game over — thanks for playing!";
+  else if (s.arm) { st.classList.add("moving"); text = `Arm moving · ${s.arm.label}…`; }
+  else if (s.prompt) { st.classList.add("turn"); text = s.prompt.cells ? "Your move" : "Waiting for you"; }
+  else text = "Working…";
+  $("status-text").textContent = text;
+  $("who").innerHTML = s.human
+    ? `<span class="tag ${s.human.toLowerCase()}">You: ${s.human}</span><span class="tag ${s.robot.toLowerCase()}">Robot: ${s.robot}</span>` : "";
+}
+
+function renderPrompt(s) {
+  const q = $("question"), b = $("buttons"), hint = $("hint");
+  b.innerHTML = ""; hint.textContent = "";
+  $("typed").style.display = s.prompt ? "flex" : "none";
+  if (s.finished) { $("ask-eyebrow").textContent = "Done"; q.textContent = "Goodbye! You can close this tab."; return; }
+  if (s.error) { $("ask-eyebrow").textContent = "Stopped"; q.textContent = "The game stopped. See the message above."; return; }
+  if (!s.prompt) {
+    $("ask-eyebrow").textContent = "Robot";
+    q.innerHTML = `<span class="waiting"><span class="spinner"></span>${s.arm ? s.arm.label + "…" : "Thinking…"}</span>`;
+    return;
+  }
+  $("ask-eyebrow").textContent = "Robot asks";
+  q.textContent = s.prompt.text.replace(/\s*\((yes\/no|x\/o)\)\s*:?\s*$/i, "").replace(/:\s*$/, "");
+  if (s.prompt.cells) hint.textContent = "Tap the box on the board where you drew your mark.";
+  for (const btn of s.prompt.buttons) {
+    const node = document.createElement("button");
+    node.textContent = btn.label;
+    node.className = (btn.style || "") + (btn.style === "mark" ? " " + btn.value : "");
+    node.disabled = sending;
+    node.onclick = () => send(btn.value);
+    b.appendChild(node);
+  }
+}
+
+function renderLog(s) {
+  const feed = $("feed");
+  if (s.log.length < logCount) { feed.innerHTML = ""; logCount = 0; }
+  const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+  for (const entry of s.log.slice(logCount)) {
+    const div = document.createElement("div");
+    const boardRow = /^\s*(\S+ \| \S+ \| \S+)\s*$/.test(entry.text) || /^\s{2,}/.test(entry.text);
+    div.className = "msg " + entry.who + (boardRow ? " mono" : "");
+    div.textContent = entry.text;
+    feed.appendChild(div);
+  }
+  logCount = s.log.length;
+  if (nearBottom) feed.scrollTop = feed.scrollHeight;
+}
+
+function render(s) {
+  state = s;
+  $("s-you").textContent = s.score.you; $("s-robot").textContent = s.score.robot; $("s-draw").textContent = s.score.draw;
+  const alert = $("alert");
+  alert.textContent = s.error ? "Stopped: " + s.error + " — check the arm before restarting." : "";
+  alert.classList.toggle("show", !!s.error);
+  renderBoard(s); renderStatus(s); renderPrompt(s); renderLog(s);
+}
+
+async function send(text) {
+  if (!state || !state.prompt || sending) return;
+  sending = true; renderPrompt(state);
+  try {
+    await fetch("/answer", { method: "POST", headers: { "Content-Type": "application/json" },
+                             body: JSON.stringify({ id: state.prompt.id, text }) });
+  } finally { sending = false; }
+  poll();
+}
+
+$("typed").addEventListener("submit", e => {
+  e.preventDefault();
+  const input = $("typed-input");
+  send(input.value.trim()); input.value = "";
+});
+
+let polling = false;
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    const s = await (await fetch("/state", { cache: "no-store" })).json();
+    if (s.version !== version) { version = s.version; render(s); }
+  } catch {
+    if (!(state && (state.finished || state.error))) {
+      $("status-text").textContent = "Disconnected — is tic_tac_toe.py still running?";
+      $("status").className = "status";
+    }
+  } finally { polling = false; }
+}
+setInterval(poll, 350);
+poll();
+</script>
+</body>
+</html>
