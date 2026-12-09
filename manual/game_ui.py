@@ -1,8 +1,4 @@
-"""Browser front end for tic_tac_toe.play().
-
-The game keeps running in this process; the page only shows state and sends answers.
-Nothing beyond the Python standard library is needed. The server listens on 127.0.0.1 only.
-"""
+# Browser version of the game: the game runs here and the web page just shows it and sends back clicks
 
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,15 +23,18 @@ MOVE_LABELS = {
 
 def move_label(name):
     match = re.fullmatch(r"draw([xo])(\d\d)", name)
+
     if match:
         return f"Drawing {match[1].upper()} in {match[2]}"
+
     return MOVE_LABELS.get(name, name)
 
 
 def prompt_controls(text):
-    """Turn a terminal prompt into buttons so the person rarely needs to type."""
+    # turns a question into buttons so the player can click instead of type
     lower = text.lower()
     buttons, cells = [], False
+
     if "(yes/no)" in lower:
         buttons = [{"label": "Yes", "value": "yes", "style": "primary"}, {"label": "No", "value": "no"}]
     elif "(x/o)" in lower:
@@ -49,17 +48,21 @@ def prompt_controls(text):
     elif "press enter" in lower:
         label = "Take photo" if "photograph" in lower else "Retake" if "retake" in lower else "Continue"
         buttons = [{"label": label, "value": "", "style": "primary"}]
+
         if "'go'" in lower:
             buttons.append({"label": "Use it anyway", "value": "go"})
+
         if "'done'" in lower:
             buttons.append({"label": "End round", "value": "done"})
+
         if "quit" in lower:
             buttons.append({"label": "Quit", "value": "quit"})
+
     return {"buttons": buttons, "cells": cells}
 
 
 class Bridge:
-    """Shared state between the game thread and the web page."""
+    # the middleman: the game writes into it and the web page reads from it
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -78,13 +81,14 @@ class Bridge:
 
     def say(self, text, who="robot"):
         print(text, flush=True)
+
         with self.lock:
             log = self.state["log"]
             log.append({"who": who, "text": text})
             del log[:-300]
             self.state["version"] += 1
 
-    # --- hooks handed to play() ---
+    # these replace print() and input() for the game
 
     def write(self, text):
         self.say(str(text))
@@ -93,19 +97,25 @@ class Bridge:
         with self.lock:
             self.prompt_id += 1
             prompt_id = self.prompt_id
+
         self.update(prompt={"id": prompt_id, "text": text.strip(), **prompt_controls(text)})
         print(text, end="", flush=True)
+
         while True:
             try:
-                answer_id, answer = self.answers.get(timeout=0.25)  # timeout keeps Ctrl-C working
+                answer_id, answer = self.answers.get(timeout=0.25)  # short wait so Ctrl-C still works
             except queue.Empty:
                 continue
+
             if answer_id == prompt_id:
                 break
+
         print(answer, flush=True)
         self.update(prompt=None)
+
         if answer:
             self.say(answer, who="you")
+
         return answer
 
     def notify(self, event, **data):
@@ -116,11 +126,14 @@ class Bridge:
         elif event == "result":
             with self.lock:
                 score = dict(self.state["score"])
+
             result = data["result"]
+
             if result == "draw":
                 score["draw"] += 1
             elif result in ("X", "O"):
                 score["robot" if result == data["robot"] else "you"] += 1
+
             self.update(result=result, score=score)
         elif event == "erased":
             self.update(board=[""] * 9, last=None, result=None, erasing=False)
@@ -128,8 +141,10 @@ class Bridge:
     def answer(self, prompt_id, text):
         with self.lock:
             current = self.state["prompt"]
+
         if not current or current["id"] != prompt_id:
             return False
+
         self.answers.put((prompt_id, text))
         return True
 
@@ -139,13 +154,14 @@ class Bridge:
 
 
 class ArmView:
-    """Wraps the real arm so the page can show which movement is running."""
+    # wraps the arm so the page can show which motion is running
 
     def __init__(self, arm, bridge):
         self.arm, self.bridge = arm, bridge
 
     def validate(self, names=()):
         self.bridge.update(arm={"name": "validate", "label": "Checking saved movements", "running": True})
+
         try:
             self.arm.validate(names)
         finally:
@@ -154,6 +170,7 @@ class ArmView:
     def run(self, name):
         self.bridge.update(arm={"name": name, "label": move_label(name), "running": True},
                            erasing=name == "eraseBoard")
+
         try:
             self.arm.run(name)
         finally:
@@ -185,29 +202,33 @@ def make_handler(bridge):
         def do_POST(self):
             if self.path != "/answer":
                 return self.send(404, "not found", "text/plain")
+
             try:
                 length = min(int(self.headers.get("Content-Length", 0)), 4096)
                 body = json.loads(self.rfile.read(length) or b"{}")
                 ok = bridge.answer(int(body["id"]), str(body.get("text", ""))[:200])
             except (ValueError, KeyError, TypeError):
                 return self.send(400, '{"ok": false}', "application/json")
+
             self.send(200, json.dumps({"ok": ok}), "application/json")
 
         def log_message(self, *args):
-            pass  # keep the terminal for game messages
+            pass  # don't fill the terminal with web requests
 
     return Handler
 
 
 def run_ui(game, arm, port=8765, open_browser=True):
-    """Run `game(read, write, notify, arm)` while serving the page at http://127.0.0.1:port."""
+    # starts the web server and runs the game
     bridge = Bridge()
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(bridge))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{port}/"
     print(f"Game UI running at {url} (Ctrl-C here stops the game)", flush=True)
+
     if open_browser:
         webbrowser.open(url)
+
     try:
         game(bridge.read, bridge.write, bridge.notify, ArmView(arm, bridge))
         bridge.update(finished=True, prompt=None)
@@ -215,6 +236,6 @@ def run_ui(game, arm, port=8765, open_browser=True):
         bridge.update(error=str(error) or type(error).__name__, prompt=None, arm=None)
         raise
     finally:
-        time.sleep(1.5)  # let the page pick up the final state
+        time.sleep(1.5)  # give the page time to show the last update
         server.shutdown()
         server.server_close()

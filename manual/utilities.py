@@ -19,17 +19,13 @@ class DeviceConnection:
 
     @staticmethod
     def createTcpConnection(args): 
-        """
-        returns RouterClient required to create services and send requests to device or sub-devices,
-        """
+        # opens a normal TCP connection to the arm
 
         return DeviceConnection(args.ip, port=DeviceConnection.TCP_PORT, credentials=(args.username, args.password))
 
     @staticmethod
     def createUdpConnection(args): 
-        """        
-        returns RouterClient that allows to create services and send requests to a device or its sub-devices @ 1khz.
-        """
+        # opens a fast UDP connection (1000 times a second)
 
         return DeviceConnection(args.ip, port=DeviceConnection.UDP_PORT, credentials=(args.username, args.password))
 
@@ -41,11 +37,11 @@ class DeviceConnection:
 
         self.sessionManager = None
 
-        # Setup API
+        # set up the connection
         self.transport = TCPTransport() if port == DeviceConnection.TCP_PORT else UDPTransport()
         self.router = RouterClient(self.transport, RouterClient.basicErrorCallback)
 
-    # Called when entering 'with' statement
+    # runs at the start of a 'with' block: connect and log in
     def __enter__(self):
         
         self.transport.connect(self.ipAddress, self.port)
@@ -63,7 +59,7 @@ class DeviceConnection:
 
         return self.router
 
-    # Called when exiting 'with' statement
+    # runs at the end of a 'with' block: log out and disconnect
     def __exit__(self, exc_type, exc_value, traceback):
     
         if self.sessionManager != None:

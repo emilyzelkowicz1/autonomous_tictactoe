@@ -15,8 +15,10 @@ def sequence_event_name(notification):
     for field, value in notification.ListFields():
         if field.enum_type is not None:
             enum_value = field.enum_type.values_by_number.get(value)
+
             if enum_value is not None:
                 return enum_value.name
+
     return "UNKNOWN_SEQUENCE_EVENT"
 
 
@@ -34,6 +36,7 @@ def run_sequence(base, sequence, timeout):
             finished.set()
 
     notification_handle = base.OnNotificationSequenceInfoTopic(on_sequence_notification, Base_pb2.NotificationOptions())
+
     try:
         print("Playing sequence {!r} ...".format(sequence.name))
         base.PlaySequence(sequence.handle)
@@ -73,28 +76,39 @@ def main():
 
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be a finite positive number")
+
     try:
         catalog = load_catalog()
+
         if args.list:
             for name, tasks in catalog.items():
                 print(f"{name}: {len(tasks)}")
+
             return 0
+
         matches = [name for name in catalog if name.casefold() == args.sequence.casefold()]
+
         if len(matches) != 1:
             parser.error(f"Expected one local movement named {args.sequence!r}. Use --list for names.")
+
         name = matches[0]
+
         if args.dry_run:
             for i, (kind, action) in enumerate(checked_steps(catalog, name), 1):
                 print(f"{i:02} {action['name']} | {kind} {json.dumps(action[kind])}")
+
             return 0
+
         arm = LocalArm(args, catalog)
         arm.validate([name])
         
         if not args.yes:
             answer = input(f"Clear the workspace for {name}, keep the E-stop ready, then type YES: ")
+
             if answer.strip() != "YES":
                 print("Cancelled.")
                 return 1
+
         arm.run(name)
         return 0
     except (KeyboardInterrupt, EOFError):

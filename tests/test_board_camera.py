@@ -190,7 +190,7 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(camera.detect_move(before, after, board), '11')
 
     def whiteboard_view(self, o_cell=None, seed=0):
-        """A whiteboard grid seen small (200 px) and stretched to 600 px, like a real warp."""
+        # fake whiteboard photo, made small then stretched like the real camera does
         small = np.full((200, 200, 3), 215, np.uint8)
         for n in (67, 133):
             cv2.line(small, (n, 0), (n, 199), (150, 150, 150), 1)

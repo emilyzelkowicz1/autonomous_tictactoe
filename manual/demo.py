@@ -7,7 +7,7 @@
 # under the terms of the BSD 3-Clause license.
 #
 # Refer to the LICENSE file for details.
-#
+# 
 ###
 
 import sys
@@ -24,14 +24,8 @@ from kortex_api.autogen.messages import Base_pb2, BaseCyclic_pb2, Common_pb2
 # Maximum allowed waiting time during actions (in seconds)
 TIMEOUT_DURATION = 20
 
-# Create closure to set an event after an END or an ABORT
+# returns a function that tells us when a move finishes or gets stopped
 def check_for_end_or_abort(e):
-    """Return a closure checking for END or ABORT notifications
-
-    Arguments:
-    e -- event to signal when the action is completed
-        (will be set when an END or ABORT occurs)
-    """
     def check(notification, e = e):
         print("EVENT : " + \
               Base_pb2.ActionEvent.Name(notification.action_event))
@@ -44,7 +38,7 @@ def set_gripper(base, position):
     gripper_command = Base_pb2.GripperCommand()
     finger = gripper_command.gripper.finger.add()
 
-    # Close the gripper with position increments
+    # move the gripper to a position (0 = open, 1 = closed)
     print("Performing gripper test in position...")
     gripper_command.mode = Base_pb2.GRIPPER_POSITION
     finger.value = position
@@ -63,12 +57,12 @@ def get_gripper(base):
 
  
 def example_move_to_home_position(base):
-    # Make sure the arm is in Single Level Servoing mode
+    # put the arm in the normal control mode
     base_servo_mode = Base_pb2.ServoingModeInformation()
     base_servo_mode.servoing_mode = Base_pb2.SINGLE_LEVEL_SERVOING
     base.SetServoingMode(base_servo_mode)
     
-    # Move arm to ready position
+    # find the saved Home position and go there
     print("Moving the arm to a safe position")
     action_type = Base_pb2.RequestedActionType()
     action_type.action_type = Base_pb2.REACH_JOINT_ANGLES
@@ -107,7 +101,7 @@ def example_angular_action_movement(base, angles=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 
     actuator_count = base.GetActuatorCount()
 
-    # Place arm straight up
+    # set each joint to the angle we want
     print(actuator_count.count)
     if actuator_count.count != len(angles):
         print(f"bad lengths {actuator_count.count} {len(angles)}")
@@ -174,21 +168,21 @@ def example_cartesian_action_movement(base, base_cyclic):
 
 def main():
     
-    # Import the utilities helper module
+    #load our connection helper
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
     import utilities
 
-    # Parse arguments
+    #read the IP, username and password
     args = utilities.parseConnectionArguments()
     
-    # Create connection to the device and get the router
+    #connect to the arm
     with utilities.DeviceConnection.createTcpConnection(args) as router:
 
         # Create required services
         base = BaseClient(router)
         base_cyclic = BaseCyclicClient(router)
 
-        # Example core
+        # test the gripper, then move each joint one at a time
         success = True
 
         success &= example_move_to_home_position(base)
@@ -200,7 +194,7 @@ def main():
         for i in range(10):
             print(get_gripper(base))
             time.sleep(0.2)
-#        success &= example_cartesian_action_movement(base, base_cyclic)
+#success &= example_cartesian_action_movement(base, base_cyclic)
         success &= example_angular_action_movement(base, [0,0,0,0,0,0])
         success &= example_angular_action_movement(base, [154,0,0,0,0,0])
         success &= example_angular_action_movement(base, [-154,0,0,0,0,0])
@@ -229,8 +223,6 @@ def main():
         time.sleep(2)
         success &= example_move_to_home_position(base)
 
-        # You can also refer to the 110-Waypoints examples if you want to execute
-        # a trajectory defined by a series of waypoints in joint space or in Cartesian space
 
         return 0 if success else 1
 

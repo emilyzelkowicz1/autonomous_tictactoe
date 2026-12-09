@@ -1,4 +1,4 @@
-"""Repository-root entry point for the local Kinova movement runner."""
+# Shortcut so you can run manual/run_sequence.py from the main folder
 
 from manual.run_sequence import main, run_sequence
 
